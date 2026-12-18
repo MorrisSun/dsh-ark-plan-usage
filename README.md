@@ -8,7 +8,9 @@ DeepSeek Harness 非官方轻量插件 · **v1.0.0** · [GitHub](https://github.
 
 - **插件索引（推荐）**：DSH → 插件 → 发现 → 添加索引源 `https://raw.githubusercontent.com/MorrisSun/dsh-ark-plan-usage/main/market/index.json` → 安装「火山方舟助手」。
 - **命令行**：`dsh plugin --profile web add github:MorrisSun/dsh-ark-plan-usage`
-- **Release**：[v1.0.0 tgz](https://github.com/MorrisSun/dsh-ark-plan-usage/releases/download/v1.0.0/dsh-ark-plan-usage-1.0.0.tgz)
+  - 按你使用的 profile 替换 `web`（桌面端本机为 `desktop`）；需要锁定版本可写成 `github:MorrisSun/dsh-ark-plan-usage#<commit>`。
+  - 本插件为纯 JS，无构建步骤，不需要 `prepare` 脚本或 pnpm `allowBuilds` 授权。
+- **Release**：[v1.0.0 tgz](https://github.com/MorrisSun/dsh-ark-plan-usage/releases/download/v1.0.0/dsh-ark-plan-usage-1.0.0.tgz)；下载后 `dsh plugin --profile web add ./dsh-ark-plan-usage-1.0.0.tgz`
 
 启用后若底栏未出现，按 F5 刷新页面。
 
@@ -38,6 +40,20 @@ DeepSeek Harness 非官方轻量插件 · **v1.0.0** · [GitHub](https://github.
 
 - 仅只读调用火山引擎控制面查询接口；AK/SK 存在 DSH 凭据存储（默认引用 `ARK_ACCESS_KEY_ID` / `ARK_ACCESS_KEY_SECRET`），不下发浏览器、不写日志。
 - 缓存 60 秒；显示时每 5 分钟轮询；手动刷新 15 秒防抖。网络/上游失败保留上次快照；401/403 直接显示错误提示。
-- 兼容 `engines.dsh >=0.3.0-rc.4 <0.4.0-0`（实测 0.3.0-rc.4）。Config 项：`accessKeyIdEnv`、`accessKeySecretEnv`、`region`、`openApiHost`、`products`、`includeBalance`、`cacheSeconds`、`requestTimeoutMs`、`snapshotFile`。
+- 兼容 `engines.dsh >=0.3.0-rc.4 <0.4.0-0`（实测 0.3.0-rc.4）。
 - 未包含（待上游确认）：免费推理额度、Team 席位、`~/.arkcli` 回退、路由级独立 AK/SK。
 - 安全与反馈：[SECURITY.md](SECURITY.md)；请勿在 issue 中粘贴 AK/SK。许可：MIT。
+
+### 配置（Config）
+
+| 字段 | 默认 | 说明 |
+| --- | --- | --- |
+| `accessKeyIdEnv` / `accessKeySecretEnv` | `ARK_ACCESS_KEY_ID` / `ARK_ACCESS_KEY_SECRET` | AK/SK 的凭据引用名 |
+| `region` / `openApiHost` | `cn-beijing` / `open.volcengineapi.com` | 控制面区域与主机 |
+| `products` | `[agent-plan, coding-plan]` | 未知路由时查询的套餐 |
+| `includeBalance` | `true` | 是否查余额 |
+| `cacheSeconds` | `60` | 缓存秒数 |
+| `requestTimeoutMs` | `15000` | 控制面请求超时（毫秒） |
+| `snapshotFile` | 空（`~/.dsh/ark-plan-usage/pace-snapshots.json`） | 配速快照文件 |
+
+在插件管理器的插件配置里修改即可，默认值适用于大多数用户。
