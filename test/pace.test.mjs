@@ -1,0 +1,134 @@
+import test from 'node:test'
+import assert from 'node:assert/strict'
+import { paceOf, recordSample } from '../pace.js'
+
+const NOW = Date.parse('2026-12-18T12:00:00Z')
+
+function window(overrides = {}) {
+  return {
+    label: '5h',
+    used: 220,
+    total: 1000,
+    percent: 22,
+    resetAt: '2026-12-18T14:00:00Z', // 还有 2h
+    subscribeAt: '2026-12-18T11:00:00Z',
+    ...overrides,
+  }
+}
+
+test('窗口净速率：两次采样推断 5h 配速，早于重置耗尽时预警', () => {
+  const history = [
+    { at: NOW - 60 * 60 * 1000, used: 100 },   // 1 小时前
+    { at: NOW - 10 * 60 * 1000, used: 220 },   // 10 分钟前：净速率 120/50min = 144 AFP/h
+  ]
+  const pace = paceOf(window(), history, NOW)
+  assert.equal(pace.remaining, 780)
+  assert.equal(pace.remainingPercent, 78)
+  assert.ok(Math.abs(pace.ratePerHour - 144) < 0.01, `rate ${pace.ratePerHour}`)
+  // 剩 780 AFP ÷ 144/h ≈ 5.42h > 2h 重置 → 不预警
+  assert.equal(pace.exhaustsBeforeReset, false)
+  assert.equal(pace.basis, 'window-delta')
+})
+
+test('配速预警边界：预计耗尽时间早于重置时间 → exhaustsBeforeReset', () => {
+  const history = [
+    { at: NOW - 60 * 60 * 1000, used: 400 },
+    { at: NOW - 10 * 60 * 1000, used: 760 }, // 净速率 360/50min = 432 AFP/h → 剩 240 ≈ 33min 耗尽 < 2h
+  ]
+  const pace = paceOf(window({ used: 760, percent: 76 }), history, NOW)
+  assert.equal(pace.exhaustsBeforeReset, true)
+  assert.ok(pace.etaMs != null && pace.etaMs < 60 * 60 * 1000)
+})
+
+test('无窗口采样时退化为订阅期平均配速', () => {
+  const pace = paceOf(window({ used: 300, subscribeAt: '2026-12-18T10:00:00Z' }), [], NOW)
+  // 订阅以来 2h 用 300 → 150 AFP/h
+  assert.equal(pace.basis, 'window-average')
+  assert.ok(Math.abs(pace.ratePerHour - 150) < 0.01)
+  assert.equal(pace.exhaustsBeforeReset, false) // 剩 700 ≈ 4.67h > 2h
+})
+
+test('速率非正（无新增消耗）不预警', () => {
+  const history = [
+    { at: NOW - 60 * 60 * 1000, used: 500 },
+    { at: NOW - 10 * 60 * 1000, used: 500 },
+  ]
+  const pace = paceOf(window(), history, NOW)
+  assert.equal(pace.ratePerHour, null)
+  assert.equal(pace.exhaustsBeforeReset, false)
+})
+
+test('percent-only 窗口（Coding Plan）只有百分比余量，无速率', () => {
+  const pace = paceOf({ label: '5h', percent: 30, resetAt: '2026-12-18T14:00:00Z' }, [], NOW)
+  assert.equal(pace.remaining, null)
+  assert.equal(pace.remainingPercent, 70)
+  assert.equal(pace.ratePerHour, null)
+  assert.equal(pace.exhaustsBeforeReset, false)
+})
+
+test('额度已耗尽：depleted 且 eta=0', () => {
+  const pace = paceOf(window({ used: 1000, total: 1000, percent: 100 }), [], NOW)
+  assert.equal(pace.depleted, true)
+  assert.equal(pace.remaining, 0)
+  assert.equal(pace.remainingPercent, 0)
+  assert.equal(pace.etaMs, 0)
+})
+
+test('缺少 resetAt 时不预警（没有比较基准）', () => {
+  const history = [
+    { at: NOW - 60 * 60 * 1000, used: 400 },
+    { at: NOW - 10 * 60 * 1000, used: 760 },
+  ]
+  const pace = paceOf(window({ resetAt: null }), history, NOW)
+  assert.equal(pace.exhaustsBeforeReset, false)
+})
+
+test('recordSample：10 分钟内同值去重、裁剪到 64 条与 30 天', () => {
+  let store = { version: 1, samples: {} }
+  const base = NOW - 40 * 24 * 3600 * 1000
+  for (let i = 0; i < 70; i++) store = recordSample(store, 'agent-plan:5h', 10 + i, 1000, base + i * 3600 * 1000)
+  assert.equal(store.samples['agent-plan:5h'].length, 64)
+  // 70 条裁到 64：丢弃最早的 6 条（小时级采样，跨度仅 70 小时，未触 30 天线）
+  assert.equal(store.samples['agent-plan:5h'][0].at, base + 6 * 3600 * 1000)
+  const before = JSON.stringify(store)
+  store = recordSample(store, 'agent-plan:5h', store.samples['agent-plan:5h'].at(-1).used, 1000, store.samples['agent-plan:5h'].at(-1).at + 60 * 1000)
+  assert.equal(JSON.stringify(store), before)
+})
+
+test('边界：used 超过 total 时判耗尽，百分比钳制到 0', () => {
+  const pace = paceOf(window({ used: 1200, total: 1000, percent: 120 }), [], NOW)
+  assert.equal(pace.depleted, true)
+  assert.equal(pace.remaining, -200)
+  assert.equal(pace.remainingPercent, 0)
+  assert.equal(pace.etaMs, 0)
+})
+
+test('边界：总配额缺失且无 percent 返回 null；非对象返回 null', () => {
+  assert.equal(paceOf({ label: '5h', used: 5, total: 0 }, [], NOW), null)
+  assert.equal(paceOf(null, [], NOW), null)
+})
+
+test('边界：采样跨度不足 5 分钟不用于净速率；未来样本被忽略', () => {
+  const history = [
+    { at: NOW - 3 * 60 * 1000, used: 100 },
+    { at: NOW - 60 * 1000, used: 200 },
+    { at: NOW + 60 * 1000, used: 999 },
+  ]
+  const pace = paceOf(window({ used: 200, subscribeAt: null }), history, NOW)
+  assert.equal(pace.basis, null)
+  assert.equal(pace.ratePerHour, null)
+  assert.equal(pace.exhaustsBeforeReset, false)
+  const avg = paceOf(window({ used: 200, subscribeAt: '2026-12-18T10:00:00Z' }), history, NOW)
+  assert.equal(avg.basis, 'window-average')
+})
+
+test('边界：额度重置导致采样 used 回落时不产生负速率、不回退平均', () => {
+  const history = [
+    { at: NOW - 30 * 60 * 1000, used: 900 },
+    { at: NOW - 10 * 60 * 1000, used: 5 },
+  ]
+  const pace = paceOf(window({ used: 5, subscribeAt: '2026-12-18T10:00:00Z' }), history, NOW)
+  assert.equal(pace.ratePerHour, null)
+  assert.equal(pace.basis, 'window-delta')
+  assert.equal(pace.exhaustsBeforeReset, false)
+})

@@ -1,0 +1,347 @@
+/** 火山方舟助手 — Host half。纯 JS 实现火山引擎 OpenAPI V4 签名，数据链路独立请求、独立容错；Client pill 负责渲染。 */
+import { credentialRef } from '@deepseek-ai/dsh-credentials'
+import { launchEnvironmentOf } from '@deepseek-ai/dsh-launch-environment'
+import z from '@deepseek-ai/schemastery'
+import { signRequest } from './sign.js'
+import { parseResult, parseBalance } from './usage.js'
+import { paceOf } from './pace.js'
+import { UsageError, authishCode, balanceErrorViewOf, wrapStale, withStaleItems, retainStaleBalance } from './errors.js'
+import { defaultSnapshotFile, loadSnapshots, recordAndSave } from './snapshot-store.js'
+import { classifyProvider, maskAccount, AK_ENV_ALIASES, SK_ENV_ALIASES } from './credentials.js'
+
+export const name = 'ark-plan-usage'
+export const inject = ['webServer']
+
+export const Config = z.object({
+  accessKeyIdEnv: z.string().default('ARK_ACCESS_KEY_ID').volatile(),
+  accessKeySecretEnv: z.string().default('ARK_ACCESS_KEY_SECRET').volatile(),
+  region: z.string().default('cn-beijing').volatile(),
+  openApiHost: z.string().default('open.volcengineapi.com').volatile(),
+  products: z.array(z.string()).default(['agent-plan', 'coding-plan']).volatile(),
+  includeBalance: z.boolean().default(true).volatile(),
+  cacheSeconds: z.number().min(10).max(3600).default(60),
+  requestTimeoutMs: z.number().min(1000).max(60000).default(15000),
+  snapshotFile: z.string().default(''),
+})
+
+const PRODUCT_ACTIONS = { 'agent-plan': 'GetAFPUsage', 'coding-plan': 'GetCodingPlanUsage' }
+const PRODUCT_LABELS = { 'agent-plan': 'Agent Plan', 'coding-plan': 'Coding Plan' }
+
+const read = value => typeof value?.get === 'function' ? value.get() : value
+
+function truncate(text, limit = 300) {
+  const value = String(text ?? '').trim().replace(/\s+/g, ' ')
+  return value.length > limit ? `${value.slice(0, limit)}…` : value
+}
+
+async function callOpenApi({ host, region, action, accessKeyId, secretKey, timeoutMs, service, version, bodyObj }) {
+  const body = JSON.stringify(bodyObj ?? {})
+  const { xDate, contentSha, authorization, query } = signRequest({ accessKeyId, secretKey, region, host, action, now: new Date(), service, version, body })
+  let response
+  try {
+    response = await fetch(`https://${host}/?${query}`, {
+      method: 'POST',
+      headers: {
+        'content-type': 'application/json',
+        'x-date': xDate,
+        'x-content-sha256': contentSha,
+        'authorization': authorization,
+        'accept': 'application/json',
+      },
+      body,
+      signal: AbortSignal.timeout(timeoutMs),
+    })
+  } catch (error) {
+    const stale = error?.name === 'TimeoutError' || error?.name === 'AbortError'
+    throw new UsageError(stale ? 'TIMEOUT' : 'NETWORK', `无法连接火山引擎控制面（${host}）：${error?.message ?? error}`)
+  }
+  const text = await response.text()
+  let data
+  try { data = JSON.parse(text) } catch {
+    throw new UsageError('UPSTREAM', `${action} 返回非 JSON（HTTP ${response.status}）：${truncate(text)}`, response.status)
+  }
+  const wireError = data?.ResponseMetadata?.Error
+  if (wireError && (wireError.Code || wireError.Message)) {
+    const code = authishCode(wireError.Code) ? 'CREDENTIAL' : 'UPSTREAM'
+    throw new UsageError(code, `${wireError.Code || 'Error'}: ${truncate(wireError.Message ?? '')}`, response.status)
+  }
+  if (!response.ok) {
+    const code = response.status === 401 || response.status === 403 ? 'CREDENTIAL' : 'UPSTREAM'
+    throw new UsageError(code, `HTTP ${response.status}：${truncate(text)}`, response.status)
+  }
+  return data
+}
+
+export async function apply(ctx, config) {
+  const planCache = new Map() // accountKey -> {signature, at, payload}
+  const balanceCache = new Map()
+  const lastGood = new Map() // accountKey -> {plan, balance, at}
+  let snapshotStore = { version: 1, samples: {} }
+
+  const snapshotFile = () => {
+    const configured = read(config.snapshotFile)
+    return typeof configured === 'string' && configured.trim() ? configured.trim() : defaultSnapshotFile()
+  }
+
+  const readConfig = () => ({
+    accessKeyIdEnv: read(config.accessKeyIdEnv),
+    accessKeySecretEnv: read(config.accessKeySecretEnv),
+    region: read(config.region),
+    openApiHost: read(config.openApiHost),
+    products: (read(config.products) ?? []).filter(x => typeof x === 'string' && x),
+    includeBalance: read(config.includeBalance) !== false,
+    cacheSeconds: read(config.cacheSeconds) ?? 60,
+    requestTimeoutMs: read(config.requestTimeoutMs) ?? 15000,
+  })
+
+  /** 官方插件的接入模式（paygo / agent-plan / coding-plan），读不到时为 null。 */
+  const officialMode = () => {
+    try {
+      const synced = ctx.config?.resolveConfigByPackage?.('dsh-volcengine-plugin')
+      const value = typeof synced?.get === 'function' ? synced.get() : synced
+      const mode = value?.accessMode
+      return mode === 'agent-plan' || mode === 'coding-plan' || mode === 'paygo' ? mode : null
+    } catch { return null }
+  }
+
+  /** llm-pi-ai 的 providers 表（arkcli-* / 旧版 ark-*-cn / 自定义路由）。 */
+  const piProviders = () => {
+    for (const name of ['@deepseek-ai/dsh-llm-pi-ai', 'llm-pi-ai']) {
+      try {
+        const synced = ctx.config?.resolveConfigByPackage?.(name)
+        const value = typeof synced?.get === 'function' ? synced.get() : synced
+        if (value?.providers && typeof value.providers === 'object') return value.providers
+      } catch { /* 换下一个名字 */ }
+    }
+    return null
+  }
+
+  /** 从环境变量别名里读一组 AK/SK（launch 环境；不落日志）。 */
+  const envCredentials = launch => {
+    for (const idName of AK_ENV_ALIASES) {
+      const id = launch.get(idName)?.value
+      if (!id) continue
+      for (const skName of SK_ENV_ALIASES) {
+        const sk = launch.get(skName)?.value
+        if (sk) return { accessKeyId: id, secretKey: sk, source: 'env', envPair: `${idName}/${skName}` }
+      }
+    }
+    return null
+  }
+
+  /** 凭据发现：DSH 凭据域（含 launch 环境同名变量）→ 环境变量别名。 */
+  const resolveCredentials = async cfg => {
+    const launch = launchEnvironmentOf(ctx)
+    const store = ctx.get('credentials')
+    /** 依次读 DSH 凭据存储、再读 launch 环境里的同名变量；两者都齐才返回。 */
+    const resolvePair = async (idName, skName) => {
+      const fromStore = async name => store ? (await store.resolve(credentialRef(name)))?.value : undefined
+      const id = (await fromStore(idName)) || launch.get(idName)?.value
+      if (!id) return null
+      const sk = (await fromStore(skName)) || launch.get(skName)?.value
+      return sk ? { accessKeyId: id, secretKey: sk } : null
+    }
+    const fromDefault = await resolvePair(cfg.accessKeyIdEnv, cfg.accessKeySecretEnv)
+    if (fromDefault) return { ...fromDefault, source: 'dsh' }
+    const fromEnv = envCredentials(launch)
+    if (fromEnv) return fromEnv
+    return null
+  }
+
+  const accountKeyOf = (accessKeyId) => accessKeyId
+
+  const planCall = async (cfg, product, cred) => {
+    const action = PRODUCT_ACTIONS[product]
+    if (!action) throw new UsageError('INVALID_PRODUCT', `未知套餐类型：${product}`)
+    const data = await callOpenApi({ host: cfg.openApiHost, region: cfg.region, action, accessKeyId: cred.accessKeyId, secretKey: cred.secretKey, timeoutMs: cfg.requestTimeoutMs })
+    return parseResult(product, data?.Result)
+  }
+
+  const balanceCall = async (cfg, cred) => {
+    const data = await callOpenApi({ host: cfg.openApiHost, region: cfg.region, accessKeyId: cred.accessKeyId, secretKey: cred.secretKey, timeoutMs: cfg.requestTimeoutMs, service: 'billing', version: '2022-01-01', action: 'QueryBalanceAcct' })
+    return { ...parseBalance(data?.Result), error: null }
+  }
+
+  /** Plan 链路：按路由模式选套餐；Coding 未订阅自动回落 Agent Plan；均未订阅返回空。 */
+  const buildPlanItems = async (cfg, cred, route) => {
+    const products = [...new Set(route.mode === 'agent-plan' ? ['agent-plan']
+      : route.mode === 'coding-plan' ? ['coding-plan']
+      : (cfg.products.includes('coding-plan') || cfg.products.includes('agent-plan')) ? cfg.products : ['agent-plan', 'coding-plan'])]
+    const items = []
+    for (const product of products) {
+      const label = PRODUCT_LABELS[product] ?? product
+      try {
+        const parsed = await planCall(cfg, product, cred)
+        items.push({ product, label, ...parsed })
+        // Coding 未订阅 → 回落 Agent Plan（个人版）。
+        if (product === 'coding-plan' && !parsed.subscribed && !products.includes('agent-plan')) {
+          try {
+            const fallback = await planCall(cfg, 'agent-plan', cred)
+            if (fallback.subscribed) items.push({ product: 'agent-plan', label: PRODUCT_LABELS['agent-plan'], fallbackFor: 'coding-plan', ...fallback })
+          } catch (error) {
+            items.push({ product: 'agent-plan', label: PRODUCT_LABELS['agent-plan'], subscribed: false, windows: [], error: { code: error?.code ?? 'UPSTREAM', message: error?.message ?? String(error) } })
+          }
+        }
+      } catch (error) {
+        items.push({ product, label, subscribed: false, windows: [], error: { code: error?.code ?? 'UPSTREAM', message: error?.code === 'CREDENTIAL' ? `${error.message}。请检查 AK/SK 与 ArkReadOnlyAccess 权限。` : error?.message ?? String(error) } })
+      }
+    }
+    return items
+  }
+
+  const buildPayload = async ({ refresh = false, provider = '' } = {}) => {
+    const cfg = readConfig()
+    const route = classifyProvider(provider, { mode: officialMode(), piProviders: piProviders() })
+    const cred = await resolveCredentials(cfg)
+    const refs = { default: { accessKeyId: cfg.accessKeyIdEnv, accessKeySecret: cfg.accessKeySecretEnv } }
+    if (!cred) {
+      return {
+        ok: false,
+        code: 'MISSING_CREDENTIALS',
+        route: { provider, ...route },
+        refs,
+      message: '未配置 AK/SK。可在设置中填写，或配置环境变量（ARK_ACCESS_KEY_ID / ARK_ACCESS_KEY_SECRET 等）。',
+      }
+    }
+    const accountKey = accountKeyOf(cred.accessKeyId)
+    const account = { label: maskAccount(cred.accessKeyId), source: cred.source }
+    const accountSig = [cred.accessKeyId, cfg.region, cfg.openApiHost, route.mode ?? 'any'].join('|')
+
+    // --- Plan 链路（60s 缓存；失败保留上次成功快照标灰） ---
+    let planState
+    const planCacheKey = accountKey
+    const planCached = planCache.get(planCacheKey)
+    if (!refresh && planCached && planCached.signature === accountSig && Date.now() - planCached.at < Math.max(10, cfg.cacheSeconds) * 1000) {
+      planState = planCached.payload
+    } else {
+      try {
+        let items = await buildPlanItems(cfg, cred, route)
+        const fetchedAt = new Date().toISOString()
+        const allFresh = items.every(item => !item.error) // 回填 stale 之前判定：上次快照不算这次成功
+        items = withStaleItems(items, lastGood.get(accountKey)?.plan)
+        planState = { items, fetchedAt }
+        planCache.set(planCacheKey, { signature: accountSig, at: Date.now(), payload: planState })
+        if (allFresh) lastGood.set(accountKey, { ...lastGood.get(accountKey), plan: planState, at: Date.now() })
+        // 落盘配速快照（只用本次真实结果，回填的 stale 快照不重复采样）
+        snapshotStore = loadSnapshots(snapshotFile())
+        const now = Date.now()
+        const entries = []
+        for (const item of planState.items) {
+          if (item.error || item.stale || !Array.isArray(item.windows)) continue
+          for (const window of item.windows) {
+            if (window.used == null) continue
+            entries.push([`${item.product}:${window.label}`, window.used, window.total ?? null])
+          }
+        }
+        if (entries.length) snapshotStore = recordAndSave(snapshotFile(), snapshotStore, entries, now)
+      } catch (error) {
+        const previous = lastGood.get(accountKey)?.plan
+        const wrapped = wrapStale(previous, error)
+        if (wrapped) {
+          const staleFrom = previous?.fetchedAt ?? wrapped.staleFrom
+          planState = { ...wrapped, staleFrom, items: (wrapped.items ?? []).map(item => ({ ...item, stale: true, staleFrom })) }
+        } else {
+          planState = { items: [], error: { code: error?.code ?? 'UPSTREAM', message: error?.message ?? String(error) } }
+        }
+      }
+    }
+
+    // --- 余额链路（独立容错；403 缺权限降级灰字；超时保留快照） ---
+    let balance
+    if (cfg.includeBalance) {
+      const balanceCached = balanceCache.get(accountKey)
+      if (!refresh && balanceCached && balanceCached.signature === accountSig && Date.now() - balanceCached.at < Math.max(10, cfg.cacheSeconds) * 1000) {
+        balance = balanceCached.payload
+      } else {
+        try {
+          balance = await balanceCall(cfg, cred)
+          const stamp = { ...balance, fetchedAt: new Date().toISOString() }
+          balanceCache.set(accountKey, { signature: accountSig, at: Date.now(), payload: stamp })
+          lastGood.set(accountKey, { ...lastGood.get(accountKey), balance: stamp, at: Date.now() })
+        } catch (error) {
+          const view = balanceErrorViewOf(error)
+          balance = retainStaleBalance(lastGood.get(accountKey)?.balance, view)
+        }
+      }
+    }
+
+    // --- 配速：给每个窗口附上 pace 视图（纯本地计算） ---
+    const items = (planState?.items ?? []).map(item => {
+      if (item.error || !Array.isArray(item.windows)) return item
+      const windows = item.windows.map(window => {
+        const history = snapshotStore.samples?.[`${item.product}:${window.label}`] ?? []
+        return { ...window, pace: paceOf(window, history, Date.now()) }
+      })
+      return { ...item, windows }
+    })
+
+    return {
+      ok: true,
+      fetchedAt: new Date().toISOString(),
+      route: { provider, ...route },
+      account,
+      refs,
+      balance: balance ?? undefined,
+      items,
+    }
+  }
+
+  /** 一键测试连接：分域回报 200 / 401 / 403 与人话原因。 */
+  const runTest = async () => {
+    const cfg = readConfig()
+    const cred = await resolveCredentials(cfg)
+    if (!cred) return { ok: false, code: 'MISSING_CREDENTIALS', message: '未发现可用 AK/SK。' }
+    const result = { ok: true, account: maskAccount(cred.accessKeyId), source: cred.source, ark: null, billing: null }
+    try {
+      await callOpenApi({ host: cfg.openApiHost, region: cfg.region, action: 'GetAFPUsage', accessKeyId: cred.accessKeyId, secretKey: cred.secretKey, timeoutMs: cfg.requestTimeoutMs })
+      result.ark = { ok: true, detail: '正常（200）' }
+    } catch (error) {
+      result.ark = { ok: false, status: error?.status, detail: error?.status === 403 ? '403：缺 ArkReadOnlyAccess 权限' : error?.status === 401 ? '401：AK/SK 无效或已禁用' : `失败：${error?.message ?? error}` }
+    }
+    try {
+      await callOpenApi({ host: cfg.openApiHost, region: cfg.region, service: 'billing', version: '2022-01-01', action: 'QueryBalanceAcct', accessKeyId: cred.accessKeyId, secretKey: cred.secretKey, timeoutMs: cfg.requestTimeoutMs })
+      result.billing = { ok: true, detail: '正常（200）' }
+    } catch (error) {
+      result.billing = { ok: false, status: error?.status, detail: error?.status === 403 ? '403：缺 BillingReadOnlyAccess 权限' : error?.status === 401 ? '401：AK/SK 无效或已禁用' : `失败：${error?.message ?? error}` }
+    }
+    return result
+  }
+
+  const json = (data, status = 200) => new Response(JSON.stringify(data), { status, headers: { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' } })
+
+  ctx.inject(['webServer'], child => {
+    const disposers = []
+    disposers.push(child.webServer.register({
+      kind: 'exact',
+      path: '/api/ark-plan-usage',
+      resource: async request => {
+        let url
+        try { url = new URL(request.url) } catch { url = null }
+        const refresh = url?.searchParams?.get('refresh') === '1'
+        const provider = url?.searchParams?.get('provider') ?? ''
+        let payload
+        try { payload = await buildPayload({ refresh, provider }) }
+        catch (error) {
+          payload = {
+            ok: false,
+            code: 'INTERNAL',
+            message: error?.message ?? String(error),
+            route: { provider, ...classifyProvider(provider, { mode: officialMode(), piProviders: piProviders() }) },
+          }
+        }
+        return json(payload)
+      },
+    }))
+    disposers.push(child.webServer.register({
+      kind: 'exact',
+      path: '/api/ark-plan-usage/test',
+      resource: async () => {
+        try { return json(await runTest()) }
+        catch (error) { return json({ ok: false, message: error?.message ?? String(error) }) }
+      },
+    }))
+    child.effect(() => () => { for (const dispose of disposers) dispose() }, 'ark-plan-usage: register routes')
+  })
+
+  ctx.logger.info('火山方舟助手已注册：/api/ark-plan-usage（余额+套餐+配速）、/test（分域测试）')
+}

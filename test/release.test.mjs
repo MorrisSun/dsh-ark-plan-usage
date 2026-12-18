@@ -1,0 +1,80 @@
+import test from 'node:test'
+import assert from 'node:assert/strict'
+import fs from 'node:fs'
+import path from 'node:path'
+import { fileURLToPath } from 'node:url'
+
+const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
+const read = rel => fs.readFileSync(path.join(root, rel), 'utf8')
+const pkg = JSON.parse(read('package.json'))
+
+test('发布清单：正式版语义化版本号、无安装脚本、engines.dsh 区间声明', () => {
+  assert.match(pkg.version, /^\d+\.\d+\.\d+$/)
+  assert.equal(pkg.name, 'dsh-ark-plan-usage')
+  assert.equal(pkg.type, 'module')
+  for (const key of Object.keys(pkg.scripts ?? {})) {
+    assert.ok(!/^(pre|post)?install$/i.test(key), `不应声明 ${key} 脚本`)
+  }
+  assert.equal(typeof pkg.engines?.dsh, 'string')
+  const segments = pkg.engines.dsh.split('||').map(part => part.trim()).filter(Boolean)
+  assert.ok(segments.length >= 1)
+  for (const segment of segments) assert.match(segment, /^>=.*<.*$/)
+  assert.equal(pkg.dsh?.bundle?.patch, './cordis.patch.yml')
+  assert.equal(pkg.dsh?.client?.platform, 'web')
+})
+
+test('发布清单：exports / files 中所有运行时文件真实存在，根目录 JS 全部在 files 中', () => {
+  for (const [key, target] of Object.entries(pkg.exports ?? {})) {
+    if (key.includes('*')) continue
+    assert.ok(fs.existsSync(path.join(root, target)), `exports ${key} → ${target} 不存在`)
+  }
+  assert.ok(fs.existsSync(path.join(root, 'locale', 'zh.json')))
+  assert.ok(fs.existsSync(path.join(root, 'locale', 'en.json')))
+  for (const entry of pkg.files ?? []) {
+    if (entry.includes('*')) {
+      const dir = path.join(root, path.dirname(entry))
+      const suffix = path.extname(entry)
+      assert.ok(fs.readdirSync(dir).some(name => name.endsWith(suffix)), `${entry} 无匹配文件`)
+    } else {
+      assert.ok(fs.existsSync(path.join(root, entry)), `files 里的 ${entry} 不存在`)
+    }
+  }
+  const listed = new Set(pkg.files ?? [])
+  for (const name of fs.readdirSync(root).filter(n => n.endsWith('.js'))) {
+    assert.ok(listed.has(name), `根目录模块 ${name} 未列入 package.json files`)
+  }
+  for (const name of ['index.js', 'client.js', 'cordis.patch.yml', 'icon.svg', 'README.md']) {
+    assert.ok(listed.has(name) || name === 'README.md', `${name} 应在 files 中`)
+  }
+})
+
+test('本地化元数据：中文名「火山方舟助手」、英文名与描述齐全', () => {
+  const zh = JSON.parse(read('locale/zh.json'))
+  const en = JSON.parse(read('locale/en.json'))
+  assert.equal(zh.meta.title, '火山方舟助手')
+  assert.ok(zh.meta.description.length > 0 && en.meta.description.length > 0)
+  assert.ok(/helper|assistant/i.test(en.meta.title))
+})
+
+test('图标：36×36 自包含 SVG，无脚本/外链，体积在限制内', () => {
+  const icon = read('icon.svg')
+  assert.ok(icon.startsWith('<svg'))
+  assert.ok(icon.includes('viewBox="0 0 36 36"'))
+  assert.ok(Buffer.byteLength(icon, 'utf8') <= 256 * 1024)
+  assert.ok(!/<script|<foreignObject|<image|href=/i.test(icon))
+})
+
+test('客户端与宿主身份一致：module id / slot id 对齐包名，cordis.patch.yml 插入行 id 为 ark-plan-usage', () => {
+  const client = read('client.js')
+  assert.ok(client.includes("id: 'dsh-ark-plan-usage'"))
+  assert.ok(client.includes("id: 'ark-plan-usage'"))
+  assert.ok(client.includes("label: '火山方舟助手'"))
+  const host = read('index.js')
+  assert.ok(host.includes("export const name = 'ark-plan-usage'"))
+  const patch = read('cordis.patch.yml')
+  assert.match(patch, /-\s*insert:/)
+  assert.match(patch, /id:\s*ark-plan-usage/)
+  assert.match(patch, /name:\s*'dsh-ark-plan-usage'/)
+  assert.ok(!patch.includes('alwaysVisible'), '不应再有 alwaysVisible 选项')
+  assert.ok(!patch.includes('useArkcli') && !patch.includes('showTeamSeat'))
+})

@@ -1,0 +1,74 @@
+{
+  "name": "dsh-ark-plan-usage",
+  "version": "1.0.0",
+  "type": "module",
+  "description": "非官方轻量插件：在输入框下方查看火山方舟套餐剩余额度、重置节奏与账户余额。",
+  "main": "./index.js",
+  "exports": {
+    ".": "./index.js",
+    "./client": "./client.js",
+    "./package.json": "./package.json",
+    "./icon": "./icon.svg",
+    "./locale/*.json": "./locale/*.json"
+  },
+  "files": [
+    "index.js",
+    "sign.js",
+    "usage.js",
+    "pace.js",
+    "errors.js",
+    "credentials.js",
+    "snapshot-store.js",
+    "client.js",
+    "cordis.patch.yml",
+    "README.md",
+    "icon.svg",
+    "locale/*.json",
+    "LICENSE"
+  ],
+  "engines": {
+    "dsh": ">=0.3.0-rc.4 <0.4.0-0"
+  },
+  "peerDependencies": {
+    "@deepseek-ai/dsh-credentials": "*",
+    "@deepseek-ai/dsh-launch-environment": "*",
+    "@deepseek-ai/schemastery": "*"
+  },
+  "peerDependenciesMeta": {
+    "@deepseek-ai/dsh-credentials": {
+      "optional": true
+    },
+    "@deepseek-ai/dsh-launch-environment": {
+      "optional": true
+    },
+    "@deepseek-ai/schemastery": {
+      "optional": true
+    }
+  },
+  "scripts": {
+    "test": "node --test test/"
+  },
+  "dsh": {
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    },
+    "client": {
+      "platform": "web",
+      "immediately": true
+    }
+  },
+  "author": "MorrisSun",
+  "license": "MIT",
+  "homepage": "https://github.com/MorrisSun/dsh-ark-plan-usage#readme",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/MorrisSun/dsh-ark-plan-usage.git"
+  },
+  "keywords": [
+    "dsh-plugin",
+    "deepseek-harness",
+    "volcengine",
+    "ark",
+    "usage"
+  ]
+}

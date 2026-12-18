@@ -1,0 +1,12 @@
+- insert:
+    - id: ark-plan-usage
+      name: 'dsh-ark-plan-usage'
+      config:
+        accessKeyIdEnv: ARK_ACCESS_KEY_ID
+        accessKeySecretEnv: ARK_ACCESS_KEY_SECRET
+        region: cn-beijing
+        openApiHost: open.volcengineapi.com
+        products: [agent-plan, coding-plan]
+        includeBalance: true
+        cacheSeconds: 60
+        requestTimeoutMs: 15000

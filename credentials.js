@@ -1,0 +1,66 @@
+/**
+ * 路由识别、凭据解析与脱敏。纯函数，可单测。
+ */
+
+/** 常见环境变量别名（按优先级）。 */
+export const AK_ENV_ALIASES = ['VOLC_ACCESS_KEY', 'VOLC_ACCESSKEY', 'VOLC_ACCESS_KEY_ID', 'VOLCENGINE_ACCESS_KEY', 'ARK_ACCESS_KEY_ID']
+export const SK_ENV_ALIASES = ['VOLC_SECRET_KEY', 'VOLC_SECRETKEY', 'VOLCENGINE_SECRET_KEY', 'ARK_ACCESS_KEY_SECRET']
+
+/**
+ * 判定 provider 是否火山路由，并给出其接入模式与 L1 标签。
+ * @param {string} providerId 当前会话 modelSelection 的 provider 路由 ID
+ * @param {{mode?:string|null, piProviders?:Record<string,{baseURL?:string}|undefined>|null}} sources
+ *   mode 是官方 dsh-volcengine-plugin 的 accessMode；piProviders 是 llm-pi-ai 的 providers 表。
+ * @returns {{volcengine:boolean, mode:'agent-plan'|'coding-plan'|'paygo'|null, tag:string|null}}
+ */
+export function classifyProvider(providerId, { mode, piProviders } = {}) {
+  const id = String(providerId ?? '').trim()
+  // 无法判定路由时不做猜测：仍展示（按最紧窗口 + 余额平铺），只省略 [Agent Plan] 之类的标签。
+  if (!id) return { volcengine: true, mode: null, tag: null }
+  const lower = id.toLowerCase()
+  if (lower === 'volcengine' || lower === 'volcengine-live') {
+    const m = mode === 'agent-plan' || mode === 'coding-plan' ? mode : mode === 'paygo' ? 'paygo' : null
+    return { volcengine: true, mode: m, tag: m === 'agent-plan' ? 'Agent Plan' : m === 'coding-plan' ? 'Coding Plan' : m === 'paygo' ? 'PayGo' : '火山方舟' }
+  }
+  const entry = piProviders && typeof piProviders === 'object' ? piProviders[id] : undefined
+  const baseURL = typeof entry?.baseURL === 'string' ? entry.baseURL.toLowerCase() : ''
+  if (baseURL) {
+    const isArkHost = /(^|\.)volces\.com|(^|\.)bytepluses\.com/.test(baseURL)
+    if (!isArkHost) return { volcengine: false, mode: null, tag: null }
+    if (baseURL.includes('/api/plan')) return { volcengine: true, mode: 'agent-plan', tag: 'Agent Plan' }
+    if (baseURL.includes('/api/coding')) return { volcengine: true, mode: 'coding-plan', tag: 'Coding Plan' }
+    return { volcengine: true, mode: 'paygo', tag: 'PayGo' }
+  }
+  if (lower.startsWith('ark') || lower.includes('volc')) {
+    return { volcengine: true, mode: null, tag: null }
+  }
+  return { volcengine: false, mode: null, tag: null }
+}
+
+/**
+ * 从粘贴文本拆出 AK/SK。支持 `AK:SK`、`AK，SK`、`AK;SK`、`AK SK`、两行各一段。
+ * @param {string} text
+ * @returns {{accessKeyId:string, secretKey:string}|null}
+ */
+export function parsePastedCredentials(text) {
+  const raw = String(text ?? '')
+  const candidates = raw.split(/[\r\n;；,，\t]+/).map(part => part.trim()).filter(Boolean)
+  // 单段 `AK:SK` 形态：按冒号再拆（只取拆出的段，不保留整段）。
+  if (candidates.length === 1 && candidates[0].includes(':')) {
+    candidates.push(...candidates[0].split(':').map(part => part.trim()).filter(Boolean))
+    candidates.shift()
+  }
+  if (candidates.length === 2 && candidates.every(part => part.length >= 8 && !/\s/.test(part))) {
+    return { accessKeyId: candidates[0], secretKey: candidates[1] }
+  }
+  return null
+}
+
+/** 账号脱敏标识：自定义备注优先，否则 AK 前 4 位…后 4 位。 */
+export function maskAccount(accessKeyId, label) {
+  const note = String(label ?? '').trim()
+  if (note) return note
+  const key = String(accessKeyId ?? '')
+  if (key.length <= 10) return key || '未命名账号'
+  return `${key.slice(0, 4)}…${key.slice(-4)}`
+}
