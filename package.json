@@ -1,6 +1,6 @@
 {
   "name": "dsh-ark-plan-usage",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "type": "module",
   "description": "非官方轻量插件：在输入框下方查看火山方舟套餐剩余额度、重置节奏与账户余额。",
   "main": "./index.js",
@@ -24,7 +24,11 @@
     "README.md",
     "icon.svg",
     "locale/*.json",
-    "LICENSE"
+    "LICENSE",
+    "NOTICE.md",
+    "SECURITY.md",
+    "README.en.md",
+    "CHANGELOG.md"
   ],
   "engines": {
     "dsh": ">=0.3.0-rc.4 <0.4.0-0"
@@ -57,7 +61,7 @@
       "immediately": true
     }
   },
-  "author": "MorrisSun",
+  "author": "Morris",
   "license": "MIT",
   "homepage": "https://github.com/MorrisSun/dsh-ark-plan-usage#readme",
   "repository": {
