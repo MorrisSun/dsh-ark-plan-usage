@@ -134,7 +134,7 @@ Edit values in the plugin manager. Defaults work for most users.
 ## Development and testing
 
 ```sh
-node --test test/   # 44 tests: signing vector, 403 degradation, timeout snapshot, route detection, pace boundaries, parsing fixtures, snapshot persistence, client loading, release manifest
+node --test   # 44 tests: signing vector, 403 degradation, timeout snapshot, route detection, pace boundaries, parsing fixtures, snapshot persistence, client loading, release manifest
 ```
 
 Plain ESM JavaScript with Node's built-in test runner; no build step and no third-party runtime dependencies.

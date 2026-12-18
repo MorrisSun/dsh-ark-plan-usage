@@ -17,4 +17,4 @@ jobs:
         with:
           node-version: 24
       - name: Run unit tests
-        run: node --test test/
+        run: node --test

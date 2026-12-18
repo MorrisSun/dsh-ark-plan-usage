@@ -134,7 +134,7 @@ dsh plugin --profile <profile> add ./dsh-ark-plan-usage-1.0.1.tgz
 ## 开发与测试
 
 ```sh
-node --test test/   # 44 项：签名向量、403 降级、超时快照、路由识别、配速边界、解析 fixture、快照落盘、客户端装载、发布清单
+node --test   # 44 项：签名向量、403 降级、超时快照、路由识别、配速边界、解析 fixture、快照落盘、客户端装载、发布清单
 ```
 
 纯 ESM JS（Node 内置测试），无构建步骤、无第三方运行时依赖。
