@@ -15,7 +15,7 @@
 ### 第 1 步：开始前准备
 
 1. 使用带桌面端 / Web 的 DeepSeek Harness（本版在 DSH **0.3.0-rc.4** 上实测）。
-2. 在 DSH 中安装并启用官方火山方舟插件 `dsh-volcengine-plugin`，并确保模型选择器里能看到并选择它的模型（Agent Plan / Coding Plan / PayGo 均可）。
+2. 在 DSH 中安装并启用官方火山方舟插件 `dsh-volcengine-plugin`（推荐），并确保模型选择器里能看到并选择它的模型（Agent Plan / Coding Plan / PayGo 均可）。若你用的是其他 `llm-pi-ai` 火山路由（baseURL 指向 `volces.com` / `bytepluses.com`），可以不装它。
 3. 准备一个**火山引擎 AccessKey（AK/SK）**：
    - 建议使用 IAM 子账号，只授予两个只读系统策略：`ArkReadOnlyAccess`（套餐额度与档位）和 `BillingReadOnlyAccess`（账户余额）。
    - 在火山引擎控制台右上角头像 →「API 访问密钥」里创建 AccessKey；Secret 只在创建时完整显示一次，请当场保存好。
@@ -68,12 +68,12 @@
 
 **L2 浮层（点击 pill 向上展开）**：
 
-- **Agent Plan · 档位**：右上角为月度余量百分比；5h / 近1周 / 近1月 三行进度条，含已用/总量与重置倒计时（按 `resetAt` 实时递减）。可能出现黄色配速预警「近1周按当前配速 17h22m 后耗尽，早于重置」。
+- **Agent Plan · 档位**（或 **Coding Plan**）：右上角为月度余量（无月度窗口时取首个窗口）；5h / 近1周 / 近1月 进度条：AFP 套餐显示「剩 X / 总量」，Coding Plan 仅显示百分比；每行带重置倒计时（按 `resetAt` 实时递减）。可能出现黄色配速预警「近1周按当前配速 17h22m 后耗尽，早于重置」。
 - **账户余额**：可用 + 现金/冻结/欠费/信控明细；缺 `BillingReadOnlyAccess` 时该区块显示灰字「缺少账单只读权限（BillingReadOnlyAccess）」，套餐照常显示。
 - **底部状态栏**：`当前账号：AKLT…xODg`（脱敏）、`刷新`（15 秒防抖）、`设置`（点开后是凭据与 IAM 指引）。
 - 点击外部或按 Esc 关闭浮层；设置展开/收起时浮层会自动重新定位回输入框上方。
 
-**数据更新**：成功结果缓存 60 秒；每 5 分钟自动轮询一次；手动点「刷新」有 15 秒防抖。失败时保留上次成功快照并标「更新失败，显示 MM-DD HH:mm 的快照」；网络超时/限流不会显示假 ¥0，不会把未订阅误报。
+**数据更新**：成功结果缓存 60 秒；插件显示时每 5 分钟自动轮询一次；手动点「刷新」有 15 秒防抖。网络/上游失败时保留上次成功快照并标「更新失败，显示 MM-DD HH:mm 的快照」；401/403 等确定性错误直接显示鉴权/权限提示（不拿旧数据掩盖）。不会把超时显示成假 ¥0，也不会把未订阅误报。
 
 ### 第 6 步：日常操作
 
@@ -90,8 +90,8 @@
 | pill 变红「鉴权失效」 | AK/SK 无效或已被禁用。重新填写并点「测试连接」看 401 原因。 |
 | 余额位灰字「缺少账单只读权限（BillingReadOnlyAccess）」 | AK 没有账单只读权限。给对应 IAM 子账号授予 `BillingReadOnlyAccess` 后刷新。 |
 | 「更新失败，显示 …的快照」 | 本次请求超时/被限流/上游出错，已保留上次成功数据；稍后手动刷新即可。 |
-| 提示「免费推理额度」「Team 席位」等没有 | v1.0 不含这些尚未被上游确认的能力（见「升级方向」）。 |
-| 用了推理 API Key（`ark-…`） | 不能查询，必须用火山引擎 AccessKey（AKLT… 开头的 AK/SK）。 |
+| 找不到「免费推理额度」「Team 席位」等入口 | v1.0 不含这些尚未被上游确认的能力（见「升级方向」）。 |
+| 用了推理 API Key（`ark-…`） | 不能查询，必须用火山引擎 AccessKey（AccessKey ID 通常以 `AKLT` 开头，另有 Secret Access Key）。 |
 
 ### 卸载与清理
 
@@ -135,6 +135,7 @@
 | `products` | `[agent-plan, coding-plan]` | 未知路由时查询的套餐 |
 | `includeBalance` | `true` | 是否查余额 |
 | `cacheSeconds` | `60` | 缓存秒数 |
+| `requestTimeoutMs` | `15000` | 单次控制面请求超时（毫秒，1000–60000） |
 | `snapshotFile` | 空（`~/.dsh/ark-plan-usage/pace-snapshots.json`） | 配速快照文件 |
 
 ## 路由与安全
@@ -163,6 +164,13 @@
 ```sh
 node --test test/   # 44 项：签名向量、403 降级、超时快照、路由识别、配速边界、解析 fixture、快照落盘、客户端装载、发布清单
 ```
+
+## 文档说明与反馈
+
+- 文档中的金额、额度与账号掩码（如 `¥64.20`、`AKLT…xODg`）均为格式示意，不是真实账号数据。
+- 问题与建议请提 GitHub Issues：https://github.com/MorrisSun/dsh-ark-plan-usage/issues
+- **请勿**在 issue / 讨论中粘贴 AK、Secret AccessKey、完整请求头或含密钥的日志；安全漏洞请按 [SECURITY.md](SECURITY.md) 私密报告。
+- 本文档描述 v1.0.0 的实际行为；功能更新后请同步修改 README 与 locale。
 
 ## 许可
 
