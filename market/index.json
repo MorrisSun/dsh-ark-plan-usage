@@ -1,0 +1,40 @@
+{
+  "format": 1,
+  "title": {
+    "en": "Volcengine Ark helper",
+    "zh": "火山方舟助手"
+  },
+  "plugins": [
+    {
+      "name": "dsh-ark-plan-usage",
+      "title": {
+        "en": "Volcengine Ark helper",
+        "zh": "火山方舟助手"
+      },
+      "description": {
+        "en": "Unofficial lightweight helper shown only under Volcengine Ark models: remaining Ark plan quota, reset schedule, and account balance below the composer.",
+        "zh": "非官方轻量插件：仅在火山方舟模型下显示，在输入框下方查看套餐剩余额度、重置节奏与账户余额。"
+      },
+      "icon": "data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHdpZHRoPSIzNiIgaGVpZ2h0PSIzNiIgdmlld0JveD0iMCAwIDM2IDM2IiBmaWxsPSJub25lIj4KICA8ZGVmcz4KICAgIDxsaW5lYXJHcmFkaWVudCBpZD0iYXJrdS1nIiB4MT0iMTgiIHkxPSI3LjIiIHgyPSIxOCIgeTI9IjI3LjkiIGdyYWRpZW50VW5pdHM9InVzZXJTcGFjZU9uVXNlIj4KICAgICAgPHN0b3Agc3RvcC1jb2xvcj0iIzU0RUNFNyIvPgogICAgICA8c3RvcCBvZmZzZXQ9IjEiIHN0b3AtY29sb3I9IiM2NThFRkYiLz4KICAgIDwvbGluZWFyR3JhZGllbnQ+CiAgPC9kZWZzPgogIDxwYXRoIGQ9Ik0xMy40NSAyNi42OEE5LjEgOS4xIDAgMSAxIDIyLjU1IDI2LjY4IiBzdHJva2U9InVybCgjYXJrdS1nKSIgc3Ryb2tlLXdpZHRoPSI1IiBzdHJva2UtbGluZWNhcD0icm91bmQiLz4KICA8cGF0aCBkPSJNMTggMTguOCAyMC40IDE2LjQiIHN0cm9rZT0idXJsKCNhcmt1LWcpIiBzdHJva2Utd2lkdGg9IjQuNCIgc3Ryb2tlLWxpbmVjYXA9InJvdW5kIi8+CiAgPGNpcmNsZSBjeD0iMTgiIGN5PSIxOC44IiByPSIyLjkiIGZpbGw9InVybCgjYXJrdS1nKSIvPgo8L3N2Zz4K",
+      "author": "MorrisSun",
+      "homepage": "https://github.com/MorrisSun/dsh-ark-plan-usage#readme",
+      "repository": {
+        "url": "https://github.com/MorrisSun/dsh-ark-plan-usage"
+      },
+      "versions": [
+        {
+          "version": "1.0.0",
+          "publishTimestamp": 1797573889,
+          "source": {
+            "type": "git",
+            "url": "https://github.com/MorrisSun/dsh-ark-plan-usage",
+            "commit": "e25f84932cbf12326dcf80800ff9faa6a8338042"
+          },
+          "engines": {
+            "dsh": ">=0.3.0-rc.4 <0.4.0-0"
+          }
+        }
+      ]
+    }
+  ]
+}
