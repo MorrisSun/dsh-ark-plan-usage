@@ -37,8 +37,8 @@ export function saveSnapshots(file, store) {
 export function recordAndSave(file, store, entries, now) {
   const base = store && typeof store === 'object' ? store : { version: 1, samples: {} }
   let next = base
-  for (const [key, used, total] of entries) {
-    next = recordSample(next, key, used, total, now)
+  for (const [key, used, total, resetAt] of entries) {
+    next = recordSample(next, key, used, total, now, resetAt ?? null)
   }
   // 长期不用的窗口键也做总量裁剪，避免无限增长。
   next = { version: 1, samples: Object.fromEntries(Object.entries(next.samples).slice(-256)) }

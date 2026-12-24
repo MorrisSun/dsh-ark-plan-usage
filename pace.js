@@ -32,9 +32,11 @@ const ts = value => {
  */
 export function paceOf(window, history, now) {
   if (!window || typeof window !== 'object') return null
-  const used = num(window.used)
-  const total = num(window.total)
   const percent = num(window.percent)
+  // Coding Plan 百分比窗口（used 缺失、仅有 percent）：按 used=percent / total=100 归一化参与配速（单位 %/h）。
+  const hasRealUsed = num(window.used) != null
+  const used = hasRealUsed ? num(window.used) : percent != null ? percent : null
+  const total = hasRealUsed ? num(window.total) : percent != null ? 100 : null
   let remaining = null
   let remainingPercent = null
   if (used != null && total != null && total > 0) {
@@ -52,12 +54,20 @@ export function paceOf(window, history, now) {
   let ratePerHour = null
   let basis = null
   const historyList = Array.isArray(history) ? history.filter(sample => sample && Number.isFinite(sample.at) && Number.isFinite(sample.used) && sample.at <= now) : []
-  const last = historyList[historyList.length - 1]
+  // 防跨周期污染：样本带 resetAt 且与当前窗口不同 → 上一周期，剔除；
+  // 旧快照无 resetAt 时按单调性兜底——used 高于当前值的样本必然来自重置前，同样剔除。
+  const pool = used != null
+    ? historyList.filter(sample => {
+      if (sample.resetAt != null && resetAtMs != null && ts(sample.resetAt) !== resetAtMs) return false
+      return !(sample.used > used)
+    })
+    : historyList
+  const last = pool[pool.length - 1]
   // 从最新点向前找最近一个跨度 >= SAMPLE_MIN_SPAN_MS 的采样：5 分钟内连续手动刷新不会误退回平均配速。
   let prev = null
   if (last) {
-    for (let index = historyList.length - 2; index >= 0; index--) {
-      if (last.at - historyList[index].at >= SAMPLE_MIN_SPAN_MS) { prev = historyList[index]; break }
+    for (let index = pool.length - 2; index >= 0; index--) {
+      if (last.at - pool[index].at >= SAMPLE_MIN_SPAN_MS) { prev = pool[index]; break }
     }
   }
   const hasWindowDelta = Boolean(last && prev)
@@ -85,7 +95,7 @@ export function paceOf(window, history, now) {
 }
 
 /** 追加一个采样点并裁剪：每窗口最多 HISTORY_MAX_SAMPLES 条、超过 HISTORY_MAX_AGE_MS 的丢弃。 */
-export function recordSample(store, key, used, total, now) {
+export function recordSample(store, key, used, total, now, resetAt = null) {
   const next = store && typeof store === 'object' && store.samples && typeof store.samples === 'object'
     ? { version: 1, samples: { ...store.samples } }
     : { version: 1, samples: {} }
@@ -94,7 +104,7 @@ export function recordSample(store, key, used, total, now) {
   const last = list[list.length - 1]
   // 同值采样在 10 分钟内去重，避免文件频繁增长。
   if (last && last.used === used && now - last.at < 10 * 60 * 1000) return next
-  list.push({ at: now, used, ...(total != null ? { total } : {}) })
+  list.push({ at: now, used, ...(total != null ? { total } : {}), ...(resetAt ? { resetAt } : {}) })
   const cutoff = now - HISTORY_MAX_AGE_MS
   const pruned = list.filter(sample => sample.at >= cutoff).slice(-HISTORY_MAX_SAMPLES)
   next.samples[key] = pruned

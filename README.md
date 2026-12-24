@@ -11,7 +11,7 @@
 
 简体中文 | [English](README.en.md)
 
-DeepSeek Harness **非官方**轻量插件：在火山方舟模型下，于输入框下方显示套餐剩余额度、实时重置倒计时与账户余额。只读查询、零第三方运行时依赖、无构建脚本、零遥测，AK/SK 只保存在本机 DSH 凭据存储中。
+DeepSeek Harness **非官方**轻量插件：在火山方舟模型下，于输入框下方显示套餐剩余额度、实时重置倒计时与账户余额。只读查询、零第三方运行时依赖、无构建脚本、零遥测，AK/SK 仅保存在本机（DSH 凭据存储或环境变量），不上传任何第三方。
 
 > **非官方声明**：本项目是独立社区项目，与 DeepSeek、火山引擎 / 字节跳动无任何关联，未获其认可或担保；相关名称与商标归各自权利人所有，详见 [NOTICE.md](NOTICE.md)。
 
@@ -23,13 +23,11 @@ DeepSeek Harness **非官方**轻量插件：在火山方舟模型下，于输�
 
 ## 功能
 
-- **底栏 pill**：`[Agent Plan] 5h剩 78% 2h15m重置 · 余额 ¥64.20` —— 最紧窗口的余量、实时重置倒计时与账户可用余额；错误 / 未配置状态显示对应提示文案。
+- **底栏 pill**：`[Agent Plan] · 5h剩 78% 2h15m重置 · 余额 ¥64.20` —— 最紧窗口的余量、实时重置倒计时与账户可用余额；错误 / 未配置状态显示对应提示文案。
 - **浮层**：5 小时 / 周 / 月三窗口进度条、按 `resetAt` 实时递减的重置倒计时、配速预警、余额明细、脱敏的当前账号、刷新与设置。
 - **仅火山方舟模型显示**：切到 DeepSeek 等其他模型自动隐藏（固定行为，无开关）。
 - **只读、最小权限**：只调用火山引擎 OpenAPI 只读查询接口；不修改任何云端资源、不注册模型路由、不向 LLM 注入工具。
 - 零第三方运行时依赖、纯 ESM JS、无构建 / 安装脚本。
-
-示例中的金额、额度与账号掩码均为格式示意，不是真实账号数据。
 
 ## 环境要求
 
@@ -76,10 +74,10 @@ dsh plugin --profile <profile> add ./dsh-ark-plan-usage-<版本>.tgz
 
 ## 配置凭据
 
-1. 切换到火山方舟模型，底栏会出现 `火山方舟助手 · 未配置 AK/SK`。
+1. 切换到火山方舟模型，底栏会出现未配置提示：有路由标签时显示 `[Agent Plan] · 未配置 AK/SK`（或对应标签），无标签路由显示 `火山方舟助手 · 未配置 AK/SK`。
 2. 点击 pill → 在「粘贴 AK/SK」里粘贴 `AK:SK`（也支持空格、逗号、分号或两行分隔；识别成功会自动填入并清空粘贴框）→「保存」。
 3. 点「测试连接」核对两域权限：方舟权限、账单权限分别返回 200 / 401 / 403 的可读说明（检测的是**已保存**的凭据）。
-4. 「清除」删除保存的 AK/SK（之后回退到环境变量）。
+4. 「清除」删除保存的 AK/SK（之后回退到环境变量：`ARK_ACCESS_KEY_ID` / `ARK_ACCESS_KEY_SECRET` 优先，其次回退到 `VOLC_*` / `VOLCENGINE_*` 别名对）。
 
 <details>
 <summary><strong>IAM 最小权限配置指引（推荐）</strong></summary>
@@ -98,7 +96,7 @@ dsh plugin --profile <profile> add ./dsh-ark-plan-usage-<版本>.tgz
 
 ### 环境变量（可选）
 
-也可以不经过界面，在启动 DSH 前设置环境变量。读取优先级与代码一致：**DSH 凭据库 → 默认变量名 → 别名变量对**；同一来源必须 AK/SK 成对，缺一即跳过，不会跨来源混配。在插件设置里「清除」凭据后，会回退到本机已有的 `VOLC_*` 环境变量。
+也可以不经过界面，在启动 DSH 前设置环境变量。读取优先级与代码一致：**DSH 凭据库 → 默认变量名（`ARK_ACCESS_KEY_ID` / `ARK_ACCESS_KEY_SECRET`）→ 别名变量对（`VOLC_*` / `VOLCENGINE_*`）**；同一来源必须 AK/SK 成对，缺一即跳过，不会跨来源混配。在插件设置里「清除」凭据后，会回退到环境变量：默认变量名优先，其次回退到别名对。
 
 | 用途 | 变量名 |
 | --- | --- |
@@ -110,11 +108,41 @@ dsh plugin --profile <profile> add ./dsh-ark-plan-usage-<版本>.tgz
 ## 使用说明
 
 - **底栏 pill**：`[Agent Plan]` / `[Coding Plan]` / `[PayGo]` 为路由标签；随后是最紧窗口的余量与实时重置倒计时；最后是账户可用余额。
-  - 颜色语义：进度条使用率 **≥ 85%** 变黄；预计在重置前耗尽或窗口已耗尽 / 鉴权失效变红；Agent Plan 日限额（`AFPDaily`）用尽时 pill 右上角出现小黄点（浮层标题显示「日限额已用尽」）。
+  - 颜色语义：进度条使用率 **≥ 85%** 或**预计在重置前耗尽**（`exhaustsBeforeReset`）变**黄**；仅窗口已耗尽、鉴权失效、请求失败为**红**。余额维度：欠费（`arrearsBalance > 0`）或可用余额 `≤ 0` 为红；可用余额低于 `lowBalanceWarn`（默认 20，`0` 关闭）为黄（仅在非 error 态生效）。Agent Plan 日限额（`AFPDaily`）用尽时 pill 右上角出现小黄点（浮层标题显示「日限额已用尽」）。
   - 状态提示：未配置 AK/SK、鉴权失效、请求失败、暂无数据等状态会直接显示在 pill 上（保留路由标签）。
-- **浮层**（点击 pill）：三窗口进度条（AFP 套餐显示「剩 X / 总量」，Coding Plan 仅显示百分比）、配速预警、余额明细、当前账号（`AKLT…后4位`）、「刷新」（15 秒防抖，刷新中显示「刷新中…」）与「设置」。
+- **浮层**（点击 pill）：三窗口进度条（AFP 套餐显示「剩 X / 总量」，Coding Plan 仅显示百分比，并以百分比归一化参与配速）、配速预警、日限额余量与重置倒计时（Agent Plan 返回 `daily` 时在三窗口下方以单行展示）、余额明细、当前账号（`AKLT…后4位`）、「刷新」（15 秒防抖，刷新中显示「刷新中…」）与「设置」。
 - 点击外部或按 **Esc** 关闭浮层；设置展开 / 收起时浮层自动重新定位。
-- 数据更新：成功结果缓存 60 秒；插件显示时每 5 分钟自动轮询；网络 / 上游失败保留上次成功快照并提示「更新失败，显示 MM-DD HH:mm 的快照」；401/403 等确定性错误直接显示，不用旧数据掩盖；未配置凭据时不会显示假 ¥0。
+- 数据更新：成功结果缓存 60 秒；插件显示时每 5 分钟轮询、30 秒更新倒计时；页面不可见（后台）时暂停轮询与倒计时，切回前台立即更新并视情况补刷。倒计时归零（`resetAt` 跨过当前时间）后自动补刷一次并短暂显示「已刷新」。Plan 与余额并行请求、并发去重（同一 `accountKey + route.mode` 的进行中请求复用）。PayGo 路由仅查询余额、跳过套餐查询。网络 / 上游失败保留上次成功快照并提示「更新失败，显示 MM-DD HH:mm 的快照」；401/403 等确定性错误直接显示，不用旧数据掩盖；未配置凭据时不会显示假 ¥0。
+
+## 常见问题（Troubleshooting）
+
+<details>
+<summary>安装后底栏没有出现？</summary>
+
+- 仅火山方舟模型显示：切到火山方舟模型（官方 `dsh-volcengine-plugin` 或自定义 `llm-pi-ai` 路由）。
+- 刚启用插件或重载后按 **F5** 刷新页面。
+- 自定义 `baseURL` 的主机名必须指向 `volces.com` 或 `bytepluses.com`（严格主机名校验）；路径含 `/api/plan` → Agent Plan、`/api/coding` → Coding Plan、其余 → PayGo。
+</details>
+
+<details>
+<summary>提示 401 鉴权失败？</summary>
+
+- 确认填的是火山引擎 AccessKey（AK/SK），**不是** `ark-` 开头的方舟推理 API Key。
+- AK/SK 必须成对有效；可在设置里重新粘贴保存后点「测试连接」查看两域结果。
+</details>
+
+<details>
+<summary>余额显示「缺少账单只读权限」？</summary>
+
+- 给 IAM 子账号授予 `BillingReadOnlyAccess`（余额）；套餐还需要 `ArkReadOnlyAccess`。保存后刷新。
+</details>
+
+<details>
+<summary>没有配速预警？</summary>
+
+- 需要同一 `resetAt` 周期内、间隔至少 5 分钟的两次有效采样；刚重置或采样不足时不会预警。
+- Agent Plan（绝对用量）与 Coding Plan（按百分比归一化为 `%/h`）均支持配速；无 `resetAt` 时不预警。
+</details>
 
 ## 配置（Config）
 
@@ -128,23 +156,19 @@ dsh plugin --profile <profile> add ./dsh-ark-plan-usage-<版本>.tgz
 | `includeBalance` | `true` | 是否查询账户余额 |
 | `cacheSeconds` | `60` | 成功结果缓存秒数（10–3600） |
 | `requestTimeoutMs` | `15000` | 单次控制面请求超时毫秒（1000–60000） |
+| `lowBalanceWarn` | `20` | 可用余额低于该值时 pill 变黄；`0` 表示关闭 |
 | `snapshotFile` | 空（默认 `~/.dsh/ark-plan-usage/pace-snapshots.json`） | 配速快照文件路径 |
 
-## 隐私与数据
+## 隐私与安全（Privacy & security）
 
 - **不收集、不上传任何数据给本项目作者或第三方分析服务**；无遥测、无广告、无额外 Cookie。
 - 唯一的对外请求由插件 Host 直接发往 `https://<openApiHost>`（默认 `open.volcengineapi.com`），使用你的 AK/SK 签名调用 `GetAFPUsage`、`GetCodingPlanUsage`、`QueryBalanceAcct` 三个只读接口，属于你与火山引擎之间的直接通信，受火山引擎服务条款与隐私政策约束。
 - 本地存储：
   - **AK/SK**：DSH 凭据存储（默认引用 `ARK_ACCESS_KEY_ID` / `ARK_ACCESS_KEY_SECRET`），只由 Host 读取，不下发浏览器、不写日志。
-  - **配速快照**：`~/.dsh/ark-plan-usage/pace-snapshots.json`，只保存各套餐窗口的用量采样（时间戳、已用量、总量）；键带账号短哈希前缀（不可逆），不落明文 AK / 账号 ID，更换 AK 后历史互不混算。
-- 删除数据：插件设置里「清除」删除 AK/SK；删除快照文件清除配速历史；禁用 / 卸载插件后不再有任何请求。
+  - **配速快照**：`~/.dsh/ark-plan-usage/pace-snapshots.json`，只保存各套餐窗口的用量采样（时间戳、已用量、总量、`resetAt` 周期）；键带账号短哈希前缀（不可逆），不落明文 AK / 账号 ID，更换 AK 后历史互不混算。
+- 插件 HTTP 路由仅两个只读 `GET`：`/api/ark-plan-usage`（+ `?refresh=1&provider=`）与 `/api/ark-plan-usage/test`；无修改类接口，非 GET 返回 405，未认证请求由 DSH Web 层返回 401。前端渲染全部使用 React 文本节点（无 `innerHTML` / `eval`）；无安装脚本、无运行时第三方依赖。
+- 仅需只读火山权限；请求经 HTTPS 发送；`openApiHost` 强制校验为纯主机名；凭据按来源成对匹配、不混配。
 - 请仅使用你有权访问的火山引擎账号与凭据，并遵守适用法律法规与火山引擎服务条款。
-
-## 安全说明
-
-- 插件 HTTP 路由仅两个只读 `GET`：`/api/ark-plan-usage`（+ `?refresh=1&provider=`）与 `/api/ark-plan-usage/test`；无修改类接口，非 GET 返回 405，未认证请求由 DSH Web 层返回 401。
-- 仅需只读火山权限；请求经 HTTPS 发送；`openApiHost` 强制校验为纯主机名。
-- 前端渲染全部使用 React 文本节点（无 `innerHTML` / `eval`）；无安装脚本、无运行时第三方依赖。
 - 漏洞报告与安全边界见 [SECURITY.md](SECURITY.md)（请私密报告，勿在公开 issue 贴密钥）。
 
 ## 已知限制 / Limitations
@@ -157,7 +181,7 @@ dsh plugin --profile <profile> add ./dsh-ark-plan-usage-<版本>.tgz
 ## 升级与卸载
 
 - **升级**：插件管理器里检查更新；索引安装的用户在「发现」里重新安装新版本；CLI 用户重跑 `dsh plugin add`（锁定 commit 时更新 commit）。变更记录见 [CHANGELOG.md](CHANGELOG.md)。
-- **卸载**：在 DSH 插件页禁用 / 卸载；如需清理配速历史，删除 `~/.dsh/ark-plan-usage/pace-snapshots.json`（不删也无影响）；卸载前可在设置里先「清除」已保存的 AK/SK。
+- **卸载**：卸载前可在设置里「清除」已保存的 AK/SK；随后在 DSH 插件页禁用 / 卸载本插件（之后不再有任何请求）。如需清理配速历史，删除 `~/.dsh/ark-plan-usage/pace-snapshots.json`（不删也无影响）。
 
 ## 开发与测试
 

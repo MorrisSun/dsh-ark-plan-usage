@@ -23,20 +23,28 @@ export const SK_ENV_ALIASES = [...new Set(CREDENTIAL_ENV_PAIRS.map(([, sk]) => s
  */
 export function classifyProvider(providerId, { mode, piProviders } = {}) {
   const id = String(providerId ?? '').trim()
-  // 无法判定路由时不做猜测：仍展示（按最紧窗口 + 余额平铺），只省略 [Agent Plan] 之类的标签。
-  if (!id) return { volcengine: true, mode: null, tag: null }
+  // modelSelection 尚未就绪（空 provider）：明确按非火山处理，避免误判并发起提前请求。
+  if (!id) return { volcengine: false, mode: null, tag: null }
   const lower = id.toLowerCase()
   if (lower === 'volcengine' || lower === 'volcengine-live') {
     const m = mode === 'agent-plan' || mode === 'coding-plan' ? mode : mode === 'paygo' ? 'paygo' : null
     return { volcengine: true, mode: m, tag: m === 'agent-plan' ? 'Agent Plan' : m === 'coding-plan' ? 'Coding Plan' : m === 'paygo' ? 'PayGo' : '火山方舟' }
   }
   const entry = piProviders && typeof piProviders === 'object' ? piProviders[id] : undefined
-  const baseURL = typeof entry?.baseURL === 'string' ? entry.baseURL.toLowerCase() : ''
+  const baseURL = typeof entry?.baseURL === 'string' ? entry.baseURL : ''
   if (baseURL) {
-    const isArkHost = /(^|\.)volces\.com|(^|\.)bytepluses\.com/.test(baseURL)
+    // URL 解析取 hostname 严格匹配主机名后缀（解析失败视为非火山）；
+    // 禁止用正则扫完整 URL 字符串——查询串里的 volces.com 会造成路径欺骗误判。
+    let parsed = null
+    try { parsed = new URL(baseURL) } catch { parsed = null }
+    if (!parsed) return { volcengine: false, mode: null, tag: null }
+    const hostname = parsed.hostname.toLowerCase()
+    const isArkHost = hostname === 'volces.com' || hostname.endsWith('.volces.com')
+      || hostname === 'bytepluses.com' || hostname.endsWith('.bytepluses.com')
     if (!isArkHost) return { volcengine: false, mode: null, tag: null }
-    if (baseURL.includes('/api/plan')) return { volcengine: true, mode: 'agent-plan', tag: 'Agent Plan' }
-    if (baseURL.includes('/api/coding')) return { volcengine: true, mode: 'coding-plan', tag: 'Coding Plan' }
+    const path = parsed.pathname.toLowerCase()
+    if (path.includes('/api/plan')) return { volcengine: true, mode: 'agent-plan', tag: 'Agent Plan' }
+    if (path.includes('/api/coding')) return { volcengine: true, mode: 'coding-plan', tag: 'Coding Plan' }
     return { volcengine: true, mode: 'paygo', tag: 'PayGo' }
   }
   if (lower.startsWith('ark') || lower.includes('volc')) {

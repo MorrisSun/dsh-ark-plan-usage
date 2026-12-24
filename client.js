@@ -72,6 +72,19 @@ window.__ModuleLoader__.load({
       return typeof ms === 'number' ? ms : null
     }
 
+    /** 任一已订阅窗口的 resetAt 是否已跨过当前时间（+4s 时钟偏差容差）；返回该重置点标识或 null。 */
+    function firstCrossedResetAt(payload) {
+      const deadline = Date.now() - 4000
+      for (const item of payload?.items ?? []) {
+        if (item.error || !Array.isArray(item.windows)) continue
+        for (const window of item.windows) {
+          const at = window.resetAt ? Date.parse(window.resetAt) : NaN
+          if (Number.isFinite(at) && at <= deadline) return String(window.resetAt)
+        }
+      }
+      return null
+    }
+
     /** 选常驻条窗口：剩余最低（最紧）或最早撞墙的 1 个。 */
     function tightestWindow(items, now) {
       const windows = []
@@ -195,7 +208,10 @@ window.__ModuleLoader__.load({
       const usedPercent = remaining == null ? null : 100 - remaining
       const tone = pace.depleted || usedPercent >= 100 ? 'error' : pace.exhaustsBeforeReset || usedPercent >= 85 ? 'warn' : ''
       const resetMs = resetInMsNow(window, nowMs)
-      const resetIn = resetMs != null && resetMs > 0 ? fmtDuration(resetMs) : null
+      // resetAt 跨过当前时间后短暂展示「已刷新」（fmtDuration 的 ms<=0 分支），等待自动补刷
+      const resetLabel = resetMs == null ? null
+        : resetMs > 0 ? `${fmtDuration(resetMs)} 后重置${window.resetAt ? ` · ${fmtDateTime(window.resetAt)}` : ''}`
+        : '已刷新'
       const value = window.used != null && window.total != null
         ? `剩 ${fmtNumber(window.total - window.used)} / ${fmtNumber(window.total)} AFP`
         : `已用 ${fmtPercent(window.percent)}${remaining != null ? ` · 剩 ${fmtPercent(remaining)}` : ''}`
@@ -207,7 +223,7 @@ window.__ModuleLoader__.load({
         })),
         h('span', { className: 'arku-bar-value' },
           value,
-          resetIn ? h('span', { className: 'arku-sub' }, `${resetIn} 后重置${window.resetAt ? ` · ${fmtDateTime(window.resetAt)}` : ''}`) : null,
+          resetLabel ? h('span', { className: 'arku-sub' }, resetLabel) : null,
         ),
       )
     }
@@ -219,6 +235,10 @@ window.__ModuleLoader__.load({
       const remaining = monthly ? (monthly.pace?.remainingPercent ?? remainingOf(monthly.percent)) : null
       const heading = item.tier ? `${item.label} · ${titleCase(item.tier)}` : item.label
       const exhaustedDaily = item.daily && item.daily.quota != null && item.daily.quota > 0 && (item.daily.used ?? 0) >= item.daily.quota
+      const dailyResetMs = item.daily?.resetAt ? Date.parse(item.daily.resetAt) - now : null
+      const dailyLabel = item.daily && item.daily.quota > 0
+        ? `日限额剩 ${fmtNumber(Math.max(0, item.daily.quota - (item.daily.used ?? 0)))} / ${fmtNumber(item.daily.quota)}${dailyResetMs != null && dailyResetMs > 0 ? ` · ${fmtDuration(dailyResetMs)} 后重置` : ''}`
+        : null
       const paceWarnings = windows
         .filter(w => w.pace?.exhaustsBeforeReset === true && w.pace?.depleted !== true && (w.pace?.etaMs ?? 0) > 0)
         .map(w => `${WINDOW_LABELS[w.label] ?? w.label}按当前配速 ${fmtDuration(w.pace.etaMs)} 后耗尽，早于重置`)
@@ -231,6 +251,7 @@ window.__ModuleLoader__.load({
         windows.length
           ? h('div', { className: 'arku-bars' }, windows.map(window => barRow(window, WINDOW_LABELS[window.label] ?? window.label, now)))
           : h('p', { className: 'arku-empty' }, '没有返回额度窗口'),
+        dailyLabel ? h('p', { className: 'arku-note', style: { marginTop: 6 }, key: 'daily' }, dailyLabel) : null,
         item.fallbackFor ? h('p', { className: 'arku-note', style: { marginTop: 6 } }, '未订阅 Coding Plan，显示 Agent Plan 额度') : null,
         item.stale ? h('p', { className: 'arku-note', style: { marginTop: 6 } }, `更新失败，显示 ${fmtDateTime(item.staleFrom)} 的快照`) : null,
         paceWarnings.map((text, index) => h('p', { className: 'arku-pace', key: index }, text)),
@@ -292,11 +313,16 @@ window.__ModuleLoader__.load({
         const lastRefreshRef = useRef(0)
         const loadSeqRef = useRef(0)
         const visibleRef = useRef(false)
+        const stateRef = useRef(null)
+        const lastFetchedRef = useRef(0)
+        const refreshingRef = useRef(false)
+        const autoDoneResetRef = useRef(null)
         const rootRef = useRef(null)
         const panelRef = useRef(null)
         const anchorName = '--arku-stat-' + String(useId()).replace(/[^\w-]/g, '')
 
         const load = useCallback(async refresh => {
+          if (!providerId) return // 路由未就绪：不发请求
           const params = new URLSearchParams()
           if (refresh) params.set('refresh', '1')
           if (providerId) params.set('provider', providerId)
@@ -305,20 +331,48 @@ window.__ModuleLoader__.load({
             const response = await fetch('/api/ark-plan-usage' + (params.size ? `?${params}` : ''), { headers: { accept: 'application/json' }, cache: 'no-store' })
             const payload = await response.json()
             if (seq !== loadSeqRef.current) return
+            lastFetchedRef.current = Date.now()
             setState({ payload, error: null })
           } catch (error) {
             if (seq !== loadSeqRef.current) return
-            setState(previous => ({ payload: previous.payload, error: error?.message ?? String(error) }))
+            // 路由切换后报错：不得沿用旧路由的 payload（防止残留旧 pill）
+            setState(previous => (previous.payload?.route?.provider === providerId
+              ? { payload: previous.payload, error: error?.message ?? String(error) }
+              : { payload: null, error: error?.message ?? String(error) }))
           }
         }, [providerId])
 
         useEffect(() => { load(false) }, [load])
         useEffect(() => {
-          const timer = setInterval(() => { if (visibleRef.current) load(false) }, 300000)
-          const ticker = setInterval(() => { if (visibleRef.current) setTick(value => value + 1) }, 30000)
+          const timer = setInterval(() => { if (visibleRef.current && !document.hidden) load(false) }, 300000)
+          const ticker = setInterval(() => {
+            if (!visibleRef.current || document.hidden) return
+            setTick(value => value + 1)
+            // resetAt 跨过当前时间（+4s 时钟偏差容差）→ 自动补刷一次；同一重置点只触发一次
+            const crossed = firstCrossedResetAt(stateRef.current?.payload)
+            if (crossed && !refreshingRef.current && autoDoneResetRef.current !== crossed) {
+              autoDoneResetRef.current = crossed
+              refreshingRef.current = true
+              load(true).finally(() => { refreshingRef.current = false })
+            }
+          }, 30000)
           return () => { clearInterval(timer); clearInterval(ticker) }
         }, [load])
         useEffect(() => { ensureStyle() }, [])
+
+        useEffect(() => {
+          const onVisibility = () => {
+            if (document.hidden) return // 后台：轮询与 tick 由 interval 内的 hidden 检查暂停
+            setTick(value => value + 1) // 切回前台：立即刷新倒计时
+            // 距上次成功拉取超过 60s（宿主默认 cacheSeconds）→ 补刷一次
+            if (visibleRef.current && !refreshingRef.current && Date.now() - lastFetchedRef.current > 60000) {
+              refreshingRef.current = true
+              load(true).finally(() => { refreshingRef.current = false })
+            }
+          }
+          document.addEventListener('visibilitychange', onVisibility)
+          return () => document.removeEventListener('visibilitychange', onVisibility)
+        }, [load])
 
         useEffect(() => {
           if (!open) return
@@ -330,17 +384,18 @@ window.__ModuleLoader__.load({
           }
           document.addEventListener('keydown', onKeyDown)
           document.addEventListener('pointerdown', onOutside, true)
-          document.addEventListener('click', onOutside, true)
           return () => {
             document.removeEventListener('keydown', onKeyDown)
             document.removeEventListener('pointerdown', onOutside, true)
-            document.removeEventListener('click', onOutside, true)
           }
         }, [open])
 
         const payload = state.payload
         const route = payload?.route
-        const isVolc = route?.volcengine === true
+        stateRef.current = state
+        // 路由切换防残留：payload 的 provider 与当前 providerId 不一致视为过渡态；providerId 为空时不渲染
+        const staleRoute = route?.provider !== providerId
+        const isVolc = Boolean(providerId) && !staleRoute && route?.volcengine === true
         visibleRef.current = isVolc
         if (!isVolc) return null // 固定行为：只在火山模型显示，不提供常驻选项
 
@@ -359,7 +414,7 @@ window.__ModuleLoader__.load({
             if (!finalId && !finalSk) { setNotice('请至少填写一项'); return }
             if (finalId) await remote.set(refs.accessKeyId, finalId)
             if (finalSk) await remote.set(refs.accessKeySecret, finalSk)
-            setSecretKey(''); setPasteText('')
+            setAccessKeyId(''); setSecretKey(''); setPasteText('')
             setNotice('已保存，正在刷新…')
             await load(true)
             setSettingsOpen(false)
@@ -403,13 +458,14 @@ window.__ModuleLoader__.load({
         }
 
         const refreshWithDebounce = () => {
-          if (refreshing) return
+          if (refreshing || refreshingRef.current) return
           const now = Date.now()
           if (now - lastRefreshRef.current < 15000) { setNotice('刷新太快，请 15 秒后再试'); return }
           lastRefreshRef.current = now
           setNotice(null)
+          refreshingRef.current = true
           setRefreshing(true)
-          load(true).finally(() => setRefreshing(false))
+          load(true).finally(() => { refreshingRef.current = false; setRefreshing(false) })
         }
 
         // --- L1 常驻条：只放最核心的 2-3 个信号 ---
@@ -425,7 +481,7 @@ window.__ModuleLoader__.load({
           const remaining = tightest.window.pace?.remainingPercent ?? remainingOf(tightest.window.percent)
           if (remaining != null) planParts.push(`${label}剩 ${Math.round(remaining)}%`)
           const resetMs = resetInMsNow(tightest.window, Date.now())
-          if (resetMs != null && resetMs > 0) planParts.push(`${fmtDuration(resetMs)}重置`)
+          if (resetMs != null) planParts.push(resetMs > 0 ? `${fmtDuration(resetMs)}重置` : '已刷新')
         }
         const balanceText = balance && balance.availableBalance != null && (balance.stale === true || !balance.error)
           ? `余额 ${money(balance.availableBalance, balance.currency)}`
@@ -445,6 +501,12 @@ window.__ModuleLoader__.load({
         else if (l1Segments.length > (tag ? 1 : 0)) summaryText = l1Segments.filter(s => !s.className).map(s => s.text).join(' · ')
         else if (payload?.fetchedAt) summaryText = '火山方舟助手 · 暂无数据'
         if (tightest?.window.pace?.exhaustsBeforeReset && tone !== 'error') tone = 'warn'
+        // 余额语义：欠费或可用 ≤0 → 红；可用低于 lowBalanceWarn 阈值 → 黄（仅在非 error 态生效）
+        const lowBalanceWarn = Number(payload?.config?.lowBalanceWarn ?? 0)
+        const availNum = balance && balance.availableBalance != null ? Number(balance.availableBalance) : NaN
+        const hasArrears = balance ? Number(balance.arrearsBalance) > 0 : false
+        if (Number.isFinite(availNum) && (availNum <= 0 || hasArrears)) tone = 'error'
+        else if (Number.isFinite(availNum) && lowBalanceWarn > 0 && availNum < lowBalanceWarn && tone !== 'error') tone = 'warn'
 
         // 错误/未配置状态：保留路由标签并拼接状态文案，避免只显示孤立的 [tag]；
         // 正常状态没有额度/余额段时（如刚拿到路由但暂无数据）同样退回 summaryText。
@@ -475,20 +537,28 @@ window.__ModuleLoader__.load({
               },
               onChange: event => {
                 const text = event.target.value
-                setPasteText(text)
                 const pair = parsePairText(text)
-                if (pair) { setAccessKeyId(pair.accessKeyId); setSecretKey(pair.secretKey) }
+                if (pair) {
+                  // 与 onPaste 一致：识别出成对 AK/SK 后立即清空粘贴框，避免明文 Secret 残留
+                  setAccessKeyId(pair.accessKeyId)
+                  setSecretKey(pair.secretKey)
+                  setPasteText('')
+                  setNotice('已识别 AK/SK，请点击「保存」')
+                  return
+                }
+                setPasteText(text)
               },
               placeholder: 'AK:SK 或分两行粘贴', autoComplete: 'off', spellCheck: false,
+              onKeyDown: event => { if (event.key === 'Enter' && !busy) saveKeys() },
             }),
           ),
           h('label', { className: 'arku-field' },
             h('span', { className: 'arku-field-label' }, 'AccessKey ID'),
-            h('input', { className: 'arku-input', value: accessKeyId, onChange: event => setAccessKeyId(event.target.value), placeholder: (payload?.refs?.default ?? DEFAULT_REFS).accessKeyId, autoComplete: 'off', spellCheck: false }),
+            h('input', { className: 'arku-input', value: accessKeyId, onChange: event => setAccessKeyId(event.target.value), onKeyDown: event => { if (event.key === 'Enter' && !busy) saveKeys() }, placeholder: (payload?.refs?.default ?? DEFAULT_REFS).accessKeyId, autoComplete: 'off', spellCheck: false }),
           ),
           h('label', { className: 'arku-field' },
             h('span', { className: 'arku-field-label' }, 'Secret Access Key'),
-            h('input', { className: 'arku-input', type: 'password', value: secretKey, onChange: event => setSecretKey(event.target.value), placeholder: (payload?.refs?.default ?? DEFAULT_REFS).accessKeySecret, autoComplete: 'new-password' }),
+            h('input', { className: 'arku-input', type: 'password', value: secretKey, onChange: event => setSecretKey(event.target.value), onKeyDown: event => { if (event.key === 'Enter' && !busy) saveKeys() }, placeholder: (payload?.refs?.default ?? DEFAULT_REFS).accessKeySecret, autoComplete: 'new-password' }),
           ),
           h('div', { className: 'arku-form-actions' },
             h('button', { type: 'button', className: 'arku-button arku-button--primary', disabled: busy, onClick: saveKeys }, busy ? '保存中…' : '保存'),
@@ -508,7 +578,7 @@ window.__ModuleLoader__.load({
           h('details', { className: 'arku-details-toggle' },
             h('summary', null, '所需 IAM 只读权限'),
             h('div', null,
-              h('p', { className: 'arku-hint' }, '建议使用 IAM 子账号，仅授予 ArkReadOnlyAccess（套餐）与 BillingReadOnlyAccess（余额）。控制台右上角头像 → API 访问密钥；Secret 仅创建时完整显示。'),
+              h('p', { className: 'arku-hint' }, '建议使用 IAM 子账号，仅授予 ArkReadOnlyAccess（套餐）与 BillingReadOnlyAccess（余额）。火山引擎控制台 → IAM · 用户与角色 → 新建/进入子用户 → 创建 AccessKey；Secret 仅创建时完整显示。'),
             ),
           ),
         ) : null
@@ -548,7 +618,7 @@ window.__ModuleLoader__.load({
             h('div', { className: 'arku-rule', 'aria-hidden': true }),
             body,
             settings,
-            notice ? h('p', { className: 'arku-notice' }, notice) : null,
+            notice ? h('p', { className: 'arku-notice', 'aria-live': 'polite' }, notice) : null,
             h('div', { className: 'arku-footer' },
               h('span', { className: 'arku-footer-note' }, `当前账号：${payload?.account?.label ?? '未配置'}`),
               h('span', { className: 'arku-actions' },

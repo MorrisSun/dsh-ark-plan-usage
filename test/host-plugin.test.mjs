@@ -337,3 +337,105 @@ test('非法 openApiHost：请求被拒绝且不发出任何上游请求', async
     globalThis.fetch = originalFetch
   }
 })
+
+test('PayGo 路由：跳过套餐查询，只请求余额', async () => {
+  const mock = createFetchMock()
+  const originalFetch = globalThis.fetch
+  globalThis.fetch = mock.fetch
+  try {
+    const harness = createHarness({ officialAccessMode: 'paygo', env: { ARK_ACCESS_KEY_ID: 'AKLTaaaaaaaa1234', ARK_ACCESS_KEY_SECRET: 'sk-1' } })
+    const { resource } = await applyOnce(harness)
+    const { payload } = await getPayload(harness, resource, { refresh: true })
+    assert.equal(payload.route.mode, 'paygo')
+    assert.deepEqual(payload.items, [])
+    assert.equal(payload.balance.availableBalance, '64.20')
+    const actions = mock.calls.map(url => new URL(url).searchParams.get('Action'))
+    assert.deepEqual(actions, ['QueryBalanceAcct'])
+  } finally {
+    globalThis.fetch = originalFetch
+  }
+})
+
+test('并发单飞：并行请求只触发一轮上游调用；refresh=true 合并同参数刷新', async () => {
+  const mock = createFetchMock()
+  const originalFetch = globalThis.fetch
+  globalThis.fetch = mock.fetch
+  try {
+    const harness = createHarness({ env: { ARK_ACCESS_KEY_ID: 'AKLTaaaaaaaa1234', ARK_ACCESS_KEY_SECRET: 'sk-1' } })
+    const { resource } = await applyOnce(harness)
+    // 冷缓存下两次并发请求：一轮上游调用（agent-plan + coding-plan + balance = 3 次）而不是 6 次
+    const [a, b] = await Promise.all([
+      getPayload(harness, resource, { refresh: true }),
+      getPayload(harness, resource, { refresh: true }),
+    ])
+    assert.equal(mock.calls.length, 3, mock.calls.join(' | '))
+    assert.equal(a.payload.items.length, 2)
+    assert.equal(b.payload.items.length, 2)
+    // 再发两次并发 refresh：合并到同一轮进行中的刷新，仍只增加 3 次调用
+    const [c, d] = await Promise.all([
+      getPayload(harness, resource, { refresh: true }),
+      getPayload(harness, resource, { refresh: true }),
+    ])
+    assert.equal(mock.calls.length, 6, mock.calls.join(' | '))
+    assert.equal(c.payload.items[0].error, undefined)
+    assert.equal(d.payload.balance.availableBalance, '64.20')
+  } finally {
+    globalThis.fetch = originalFetch
+  }
+})
+
+test('上游请求并行：一次请求内 agent-plan、coding-plan 与余额同时发出（互不等待）', async () => {
+  const originalFetch = globalThis.fetch
+  const events = []
+  let active = 0
+  let peak = 0
+  globalThis.fetch = async url => {
+    const action = new URL(String(url)).searchParams.get('Action')
+    events.push(`start:${action}`)
+    active++
+    peak = Math.max(peak, active)
+    await new Promise(resolve => setTimeout(resolve, 20))
+    active--
+    events.push(`end:${action}`)
+    const result = action === 'GetAFPUsage' ? AFP_RESULT : action === 'GetCodingPlanUsage' ? CODING_RESULT : BALANCE_RESULT
+    return { ok: true, status: 200, text: async () => JSON.stringify({ Result: result }) }
+  }
+  try {
+    const harness = createHarness({ env: { ARK_ACCESS_KEY_ID: 'AKLTaaaaaaaa1234', ARK_ACCESS_KEY_SECRET: 'sk-1' } })
+    const { resource } = await applyOnce(harness)
+    const { payload } = await getPayload(harness, resource, { refresh: true })
+    assert.equal(payload.items.length, 2)
+    assert.equal(peak, 3, `峰值并发 ${peak}；events=${events.join(', ')}`)
+    // 三个 start 都出现在第一个 end 之前
+    const firstEnd = events.findIndex(event => event.startsWith('end:'))
+    assert.equal(events.slice(0, firstEnd).filter(event => event.startsWith('start:')).length, 3, events.join(', '))
+    // runTest 两域并行
+    peak = 0
+    events.length = 0
+    const testRoute = harness.routes.find(def => def.path === '/api/ark-plan-usage/test')?.resource
+    const testResp = await testRoute({ method: 'GET', url: 'http://127.0.0.1/api/ark-plan-usage/test', headers: {} })
+    const testResult = await testResp.json()
+    assert.equal(testResult.ark.ok, true)
+    assert.equal(testResult.billing.ok, true)
+    assert.equal(peak, 2, `runTest 峰值并发 ${peak}`)
+  } finally {
+    globalThis.fetch = originalFetch
+  }
+})
+
+test('lowBalanceWarn 配置随响应透传（默认 20，可改）', async () => {
+  const mock = createFetchMock()
+  const originalFetch = globalThis.fetch
+  globalThis.fetch = mock.fetch
+  try {
+    const harness = createHarness({ env: { ARK_ACCESS_KEY_ID: 'AKLTaaaaaaaa1234', ARK_ACCESS_KEY_SECRET: 'sk-1' } })
+    const { resource } = await applyOnce(harness)
+    const first = await getPayload(harness, resource, { refresh: true })
+    assert.equal(first.payload.config.lowBalanceWarn, 20)
+    harness.config.lowBalanceWarn = 5
+    const second = await getPayload(harness, resource, { refresh: true })
+    assert.equal(second.payload.config.lowBalanceWarn, 5)
+  } finally {
+    globalThis.fetch = originalFetch
+  }
+})

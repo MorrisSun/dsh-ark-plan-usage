@@ -22,6 +22,7 @@ export const Config = z.object({
   includeBalance: z.boolean().default(true).volatile(),
   cacheSeconds: z.number().min(10).max(3600).default(60),
   requestTimeoutMs: z.number().min(1000).max(60000).default(15000),
+  lowBalanceWarn: z.number().min(0).default(20).volatile(),
   snapshotFile: z.string().default(''),
 })
 
@@ -87,7 +88,94 @@ export async function apply(ctx, config) {
   const planCache = new Map() // accountKey -> {signature, at, payload}
   const balanceCache = new Map()
   const lastGood = new Map() // accountKey -> {plan, balance, at}
+  const inFlightPlan = new Map() // `${accountKey}|${mode}` -> Promise<planState>（并发去重）
+  const inFlightBalance = new Map() // accountKey -> Promise<balance>
   let snapshotStore = { version: 1, samples: {} }
+  let snapshotLoadedFile = null
+
+  /** 快照惰性加载：仅首次读写或 snapshotFile 配置变化时读盘，避免每次缓存过期都同步 IO。 */
+  const ensureSnapshots = () => {
+    const file = snapshotFile()
+    if (snapshotLoadedFile !== file) {
+      snapshotStore = loadSnapshots(file)
+      snapshotLoadedFile = file
+    }
+  }
+
+  /** 把本次真实结果写进配速快照（键带账号短哈希；Coding Plan 百分比窗口按 used=percent/total=100 归一化）。 */
+  const recordSnapshotSamples = (accountKey, items) => {
+    ensureSnapshots()
+    const entries = []
+    for (const item of items) {
+      if (item.error || item.stale || !Array.isArray(item.windows)) continue
+      for (const window of item.windows) {
+        if (window.used == null && window.percent == null) continue
+        const used = window.used != null ? window.used : window.percent
+        const total = window.used != null ? (window.total ?? null) : 100
+        entries.push([`${accountKey}:${item.product}:${window.label}`, used, total, window.resetAt ?? null])
+      }
+    }
+    if (entries.length) snapshotStore = recordAndSave(snapshotFile(), snapshotStore, entries, Date.now())
+  }
+
+  /**
+   * Plan 链路加载（含缓存与单飞并发去重）：同一 `accountKey|mode` 的进行中请求会被复用，
+   * refresh=true 也加入同参数刷新，避免多标签页/快速切会话时的缓存击穿与快照读写竞态。
+   */
+  const fetchPlanState = (cfg, cred, route, accountKey, accountSig, refresh) => {
+    const cacheKey = `${accountKey}|${route.mode ?? 'any'}`
+    const cached = planCache.get(cacheKey)
+    if (!refresh && cached && cached.signature === accountSig && Date.now() - cached.at < Math.max(10, cfg.cacheSeconds) * 1000) {
+      return Promise.resolve(cached.payload)
+    }
+    const existing = inFlightPlan.get(cacheKey)
+    if (existing) return existing
+    const promise = (async () => {
+      let items = await buildPlanItems(cfg, cred, route)
+      const fetchedAt = new Date().toISOString()
+      const allFresh = items.every(item => !item.error) // 回填 stale 之前判定：本次上游无错误才算成功
+      items = withStaleItems(items, lastGood.get(accountKey)?.plan)
+      const planState = { items, fetchedAt }
+      if (allFresh) {
+        planCache.set(cacheKey, { signature: accountSig, at: Date.now(), payload: planState })
+        // lastGood 按套餐合并保留：切到另一条路由查询别的套餐时，不清掉本套餐的容错快照。
+        const planByProduct = { ...lastGood.get(accountKey)?.plan }
+        for (const item of items) planByProduct[item.product] = { item, fetchedAt }
+        lastGood.set(accountKey, { ...lastGood.get(accountKey), plan: planByProduct, at: Date.now() })
+        recordSnapshotSamples(accountKey, planState.items)
+      }
+      return planState
+    })()
+    inFlightPlan.set(cacheKey, promise)
+    promise.catch(() => { /* 单飞引用的兜底拒绝处理；真实调用方仍会收到拒绝 */ })
+    promise.finally(() => inFlightPlan.delete(cacheKey))
+    return promise
+  }
+
+  /** Balance 链路加载（含缓存与单飞并发去重）：余额与路由无关，按账号合并。 */
+  const fetchBalance = (cfg, cred, accountKey, balanceSig, refresh) => {
+    const cached = balanceCache.get(accountKey)
+    if (!refresh && cached && cached.signature === balanceSig && Date.now() - cached.at < Math.max(10, cfg.cacheSeconds) * 1000) {
+      return Promise.resolve(cached.payload)
+    }
+    const existing = inFlightBalance.get(accountKey)
+    if (existing) return existing
+    const promise = (async () => {
+      try {
+        const balance = await balanceCall(cfg, cred)
+        const stamp = { ...balance, fetchedAt: new Date().toISOString() }
+        balanceCache.set(accountKey, { signature: balanceSig, at: Date.now(), payload: stamp })
+        lastGood.set(accountKey, { ...lastGood.get(accountKey), balance: stamp, at: Date.now() })
+        return stamp
+      } catch (error) {
+        return retainStaleBalance(lastGood.get(accountKey)?.balance, balanceErrorViewOf(error))
+      }
+    })()
+    inFlightBalance.set(accountKey, promise)
+    promise.catch(() => { /* 同上：兜底拒绝处理 */ })
+    promise.finally(() => inFlightBalance.delete(accountKey))
+    return promise
+  }
 
   const snapshotFile = () => {
     const configured = read(config.snapshotFile)
@@ -103,6 +191,7 @@ export async function apply(ctx, config) {
     includeBalance: read(config.includeBalance) !== false,
     cacheSeconds: read(config.cacheSeconds) ?? 60,
     requestTimeoutMs: read(config.requestTimeoutMs) ?? 15000,
+    lowBalanceWarn: read(config.lowBalanceWarn) ?? 20,
   })
 
   /** 官方插件的接入模式（paygo / agent-plan / coding-plan），读不到时为 null。 */
@@ -172,26 +261,29 @@ export async function apply(ctx, config) {
 
   /** Plan 链路：按路由模式选套餐；Coding 未订阅自动回落 Agent Plan；均未订阅返回空。 */
   const buildPlanItems = async (cfg, cred, route) => {
+    if (route.mode === 'paygo') return [] // 纯按量路由：跳过套餐查询，只看余额
     const products = [...new Set(route.mode === 'agent-plan' ? ['agent-plan']
       : route.mode === 'coding-plan' ? ['coding-plan']
       : (cfg.products.includes('coding-plan') || cfg.products.includes('agent-plan')) ? cfg.products : ['agent-plan', 'coding-plan'])]
-    const items = []
-    for (const product of products) {
+    // 多产品并发查询，互不阻塞；单产品失败不拖累其它产品。
+    const results = await Promise.all(products.map(async product => {
       const label = PRODUCT_LABELS[product] ?? product
       try {
         const parsed = await planCall(cfg, product, cred)
-        items.push({ product, label, ...parsed })
-        // Coding 未订阅 → 回落 Agent Plan（个人版）。
-        if (product === 'coding-plan' && !parsed.subscribed && !products.includes('agent-plan')) {
-          try {
-            const fallback = await planCall(cfg, 'agent-plan', cred)
-            if (fallback.subscribed) items.push({ product: 'agent-plan', label: PRODUCT_LABELS['agent-plan'], fallbackFor: 'coding-plan', ...fallback })
-          } catch (error) {
-            items.push({ product: 'agent-plan', label: PRODUCT_LABELS['agent-plan'], subscribed: false, windows: [], error: { code: error?.code ?? 'UPSTREAM', message: error?.message ?? String(error) } })
-          }
-        }
+        return { product, label, ...parsed }
       } catch (error) {
-        items.push({ product, label, subscribed: false, windows: [], error: { code: error?.code ?? 'UPSTREAM', message: error?.code === 'CREDENTIAL' ? `${error.message}。请检查 AK/SK 与 ArkReadOnlyAccess 权限。` : error?.message ?? String(error) } })
+        return { product, label, subscribed: false, windows: [], error: { code: error?.code ?? 'UPSTREAM', message: error?.code === 'CREDENTIAL' ? `${error.message}。请检查 AK/SK 与 ArkReadOnlyAccess 权限。` : error?.message ?? String(error) } }
+      }
+    }))
+    const items = [...results]
+    // Coding 未订阅 → 回落 Agent Plan（个人版）。
+    const coding = results.find(entry => entry.product === 'coding-plan')
+    if (coding && !coding.error && coding.subscribed === false && !products.includes('agent-plan')) {
+      try {
+        const fallback = await planCall(cfg, 'agent-plan', cred)
+        if (fallback.subscribed) items.push({ product: 'agent-plan', label: PRODUCT_LABELS['agent-plan'], fallbackFor: 'coding-plan', ...fallback })
+      } catch (error) {
+        items.push({ product: 'agent-plan', label: PRODUCT_LABELS['agent-plan'], subscribed: false, windows: [], error: { code: error?.code ?? 'UPSTREAM', message: error?.message ?? String(error) } })
       }
     }
     return items
@@ -212,67 +304,22 @@ export async function apply(ctx, config) {
         code: 'MISSING_CREDENTIALS',
         route: { provider, ...route },
         refs,
+        config: { lowBalanceWarn: cfg.lowBalanceWarn },
       message: '未配置 AK/SK。可在设置中填写，或配置环境变量（ARK_ACCESS_KEY_ID / ARK_ACCESS_KEY_SECRET 等）。',
       }
     }
     const accountKey = accountKeyOf(cred.accessKeyId)
     const account = { label: maskAccount(cred.accessKeyId), source: cred.source }
-    const accountSig = [cred.accessKeyId, cfg.region, cfg.openApiHost, route.mode ?? 'any'].join('|')
+    const accountSig = [accountKey, cfg.region, cfg.openApiHost, route.mode ?? 'any'].join('|')
+    const balanceSig = [accountKey, cfg.region, cfg.openApiHost].join('|') // 余额与当前模型路由无关
 
-    // --- Plan 链路（成功结果才进缓存；失败项按套餐回填上次成功快照；凭证失效不掩盖） ---
-    let planState
-    const planCacheKey = `${accountKey}|${route.mode ?? 'any'}`
-    const planCached = planCache.get(planCacheKey)
-    if (!refresh && planCached && planCached.signature === accountSig && Date.now() - planCached.at < Math.max(10, cfg.cacheSeconds) * 1000) {
-      planState = planCached.payload
-    } else {
-      let items = await buildPlanItems(cfg, cred, route)
-      const fetchedAt = new Date().toISOString()
-      const allFresh = items.every(item => !item.error) // 回填 stale 之前判定：本次上游无错误才算成功
-      items = withStaleItems(items, lastGood.get(accountKey)?.plan)
-      planState = { items, fetchedAt }
-      if (allFresh) {
-        planCache.set(planCacheKey, { signature: accountSig, at: Date.now(), payload: planState })
-        // lastGood 按套餐合并保留：切到另一条路由查询别的套餐时，不清掉本套餐的容错快照。
-        const planByProduct = { ...lastGood.get(accountKey)?.plan }
-        for (const item of items) planByProduct[item.product] = { item, fetchedAt }
-        lastGood.set(accountKey, { ...lastGood.get(accountKey), plan: planByProduct, at: Date.now() })
-        // 落盘配速快照（键带账号短哈希：不同 AK 的历史互不混算；只用本次真实结果，回填的 stale 快照不重复采样）
-        snapshotStore = loadSnapshots(snapshotFile())
-        const now = Date.now()
-        const entries = []
-        for (const item of planState.items) {
-          if (item.error || item.stale || !Array.isArray(item.windows)) continue
-          for (const window of item.windows) {
-            if (window.used == null) continue
-            entries.push([`${accountKey}:${item.product}:${window.label}`, window.used, window.total ?? null])
-          }
-        }
-        if (entries.length) snapshotStore = recordAndSave(snapshotFile(), snapshotStore, entries, now)
-      }
-    }
+    // --- Plan 与 Balance 并行加载（各自带缓存、单飞并发去重与独立容错） ---
+    const planPromise = fetchPlanState(cfg, cred, route, accountKey, accountSig, refresh)
+    const balancePromise = cfg.includeBalance ? fetchBalance(cfg, cred, accountKey, balanceSig, refresh) : Promise.resolve(undefined)
+    const [planState, balance] = await Promise.all([planPromise, balancePromise])
 
-    // --- 余额链路（独立容错；403 缺权限降级灰字；超时保留快照） ---
-    let balance
-    if (cfg.includeBalance) {
-      const balanceSig = [cred.accessKeyId, cfg.region, cfg.openApiHost].join('|') // 余额与当前模型路由无关
-      const balanceCached = balanceCache.get(accountKey)
-      if (!refresh && balanceCached && balanceCached.signature === balanceSig && Date.now() - balanceCached.at < Math.max(10, cfg.cacheSeconds) * 1000) {
-        balance = balanceCached.payload
-      } else {
-        try {
-          balance = await balanceCall(cfg, cred)
-          const stamp = { ...balance, fetchedAt: new Date().toISOString() }
-          balanceCache.set(accountKey, { signature: balanceSig, at: Date.now(), payload: stamp })
-          lastGood.set(accountKey, { ...lastGood.get(accountKey), balance: stamp, at: Date.now() })
-        } catch (error) {
-          const view = balanceErrorViewOf(error)
-          balance = retainStaleBalance(lastGood.get(accountKey)?.balance, view)
-        }
-      }
-    }
-
-    // --- 配速：给每个窗口附上 pace 视图（纯本地计算） ---
+    // --- 配速：给每个窗口附上 pace 视图（纯本地计算；快照惰性加载） ---
+    ensureSnapshots()
     const items = (planState?.items ?? []).map(item => {
       if (item.error || !Array.isArray(item.windows)) return item
       const windows = item.windows.map(window => {
@@ -284,10 +331,11 @@ export async function apply(ctx, config) {
 
     return {
       ok: true,
-      fetchedAt: new Date().toISOString(),
+      fetchedAt: planState?.fetchedAt ?? new Date().toISOString(),
       route: { provider, ...route },
       account,
       refs,
+      config: { lowBalanceWarn: cfg.lowBalanceWarn },
       balance: balance ?? undefined,
       items,
     }
@@ -299,18 +347,27 @@ export async function apply(ctx, config) {
     const cred = await resolveCredentials(cfg)
     if (!cred) return { ok: false, code: 'MISSING_CREDENTIALS', message: '未发现可用 AK/SK。' }
     const result = { ok: true, account: maskAccount(cred.accessKeyId), source: cred.source, ark: null, billing: null }
-    try {
-      await callOpenApi({ host: cfg.openApiHost, region: cfg.region, action: 'GetAFPUsage', accessKeyId: cred.accessKeyId, secretKey: cred.secretKey, timeoutMs: cfg.requestTimeoutMs })
-      result.ark = { ok: true, detail: '正常（200）' }
-    } catch (error) {
-      result.ark = { ok: false, status: error?.status, detail: error?.status === 403 ? '403：缺 ArkReadOnlyAccess 权限' : error?.status === 401 ? '401：AK/SK 无效或已禁用' : `失败：${error?.message ?? error}` }
-    }
-    try {
-      await callOpenApi({ host: cfg.openApiHost, region: cfg.region, service: 'billing', version: '2022-01-01', action: 'QueryBalanceAcct', accessKeyId: cred.accessKeyId, secretKey: cred.secretKey, timeoutMs: cfg.requestTimeoutMs })
-      result.billing = { ok: true, detail: '正常（200）' }
-    } catch (error) {
-      result.billing = { ok: false, status: error?.status, detail: error?.status === 403 ? '403：缺 BillingReadOnlyAccess 权限' : error?.status === 401 ? '401：AK/SK 无效或已禁用' : `失败：${error?.message ?? error}` }
-    }
+    // 两域并行探测，互不阻塞。
+    const [ark, billing] = await Promise.all([
+      (async () => {
+        try {
+          await callOpenApi({ host: cfg.openApiHost, region: cfg.region, action: 'GetAFPUsage', accessKeyId: cred.accessKeyId, secretKey: cred.secretKey, timeoutMs: cfg.requestTimeoutMs })
+          return { ok: true, detail: '正常（200）' }
+        } catch (error) {
+          return { ok: false, status: error?.status, detail: error?.status === 403 ? '403：缺 ArkReadOnlyAccess 权限' : error?.status === 401 ? '401：AK/SK 无效或已禁用' : `失败：${error?.message ?? error}` }
+        }
+      })(),
+      (async () => {
+        try {
+          await callOpenApi({ host: cfg.openApiHost, region: cfg.region, service: 'billing', version: '2022-01-01', action: 'QueryBalanceAcct', accessKeyId: cred.accessKeyId, secretKey: cred.secretKey, timeoutMs: cfg.requestTimeoutMs })
+          return { ok: true, detail: '正常（200）' }
+        } catch (error) {
+          return { ok: false, status: error?.status, detail: error?.status === 403 ? '403：缺 BillingReadOnlyAccess 权限' : error?.status === 401 ? '401：AK/SK 无效或已禁用' : `失败：${error?.message ?? error}` }
+        }
+      })(),
+    ])
+    result.ark = ark
+    result.billing = billing
     return result
   }
 

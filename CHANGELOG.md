@@ -4,6 +4,24 @@
 
 （暂无）
 
+## [1.1.0] - 2026-12-25
+
+### Added
+- Host 并行与并发去重：Plan 与 Balance 并行加载；多产品并发查询；`runTest` 两域并行探测；`inFlight` 单飞合并（按 `accountKey + route.mode` 分桶，`refresh=true` 可复用进行中的同参数刷新）。
+- `lowBalanceWarn` 配置（默认 `20`，`0` 关闭）随响应透传给前端；L1 pill 余额语义：欠费或可用余额 ≤ 0 为红，低于阈值且非错误态为黄。
+- Coding Plan 百分比窗口按 `used = percent / total = 100` 归一化参与配速（单位 `%/h`），支持 `exhaustsBeforeReset` 预警。
+- 快照采样记录可选 `resetAt` 周期字段；`paceOf` 的 `window-delta` 仅在同一 `resetAt` 周期内差分（旧快照无字段时按 used 单调性兜底），防止跨重置周期污染。
+- 前端：倒计时归零自动补刷一次并短暂显示「已刷新」；`visibilitychange` 后台静默降频（不可见时暂停轮询与 tick，切回前台立即更新并按需补刷）；日限额在三窗口下方单行展示（余量与重置倒计时）；设置表单支持 Enter 保存；`notice` 增加 `aria-live`。
+
+### Changed
+- `classifyProvider`：空 `providerId` 按非火山处理（不发请求、不渲染）；`baseURL` 改用 `new URL(...).hostname` 严格匹配 `volces.com` / `bytepluses.com` 主机名后缀（防路径/查询串欺骗）。
+- PayGo 路由跳过套餐查询，仅请求账户余额。
+- `accountSig` / `balanceSig` 改用账号短哈希 `accountKey`，不再用明文 AK 拼接。
+- 快照改为进程内惰性加载一次（首次读写或 `snapshotFile` 配置变化时才读盘）。
+- 前端：`providerId` 为空跳过请求；路由切换后报错不沿用旧路由 payload；粘贴框 `onChange` 识别成对 AK/SK 后立即清空；外部点击关闭收敛为单个 `pointerdown` 监听；设置面板 IAM 路径统一为「火山引擎控制台 → IAM · 用户与角色 → 新建/进入子用户 → 创建 AccessKey」。
+- 文档：README 中英文同步（`lowBalanceWarn`、新行为、颜色语义修正为黄/红准确表述、IAM 路径统一、合并「隐私与安全」、新增折叠 `Troubleshooting`、英文预览图字段说明等）。
+- 测试：新增并行/单飞、PayGo、lowBalanceWarn、跨周期配速、Coding Plan 配速、客户端新状态与交互等用例（共 77 项）。
+
 ## [1.0.2] - 2026-12-24
 
 ### Fixed
@@ -22,7 +40,7 @@
 
 ### Added
 - 测试：index.js 集成级单元测试（mock fetch / ctx，零外部依赖）、client.js 状态渲染测试、市场索引与图标一致性校验。
-- 文档：README 中英文全面改版（徽章、预览占位、IAM 指引、已知限制、升级卸载、反馈说明）；Issue 模板；`engines.node` 声明。
+- 文档：README 中英文全面改版（徽章、界面预览图、IAM 指引、已知限制、升级卸载、反馈说明）；Issue 模板；`engines.node` 声明。
 
 ## [1.0.1] - 2026-12-18
 

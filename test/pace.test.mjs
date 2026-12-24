@@ -53,17 +53,26 @@ test('速率非正（无新增消耗）不预警', () => {
     { at: NOW - 60 * 60 * 1000, used: 500 },
     { at: NOW - 10 * 60 * 1000, used: 500 },
   ]
-  const pace = paceOf(window(), history, NOW)
+  const pace = paceOf(window({ used: 500, percent: 50 }), history, NOW)
   assert.equal(pace.ratePerHour, null)
+  assert.equal(pace.basis, 'window-delta')
   assert.equal(pace.exhaustsBeforeReset, false)
 })
 
-test('percent-only 窗口（Coding Plan）只有百分比余量，无速率', () => {
+test('percent-only 窗口（Coding Plan）：按 used=percent/total=100 归一化，有历史时支持 %/h 配速预警', () => {
   const pace = paceOf({ label: '5h', percent: 30, resetAt: '2026-12-18T14:00:00Z' }, [], NOW)
-  assert.equal(pace.remaining, null)
+  assert.equal(pace.remaining, 70)
   assert.equal(pace.remainingPercent, 70)
   assert.equal(pace.ratePerHour, null)
   assert.equal(pace.exhaustsBeforeReset, false)
+  const paced = paceOf({ label: '5h', percent: 80, resetAt: '2026-12-18T14:00:00Z' }, [
+    { at: NOW - 60 * 60 * 1000, used: 40, resetAt: '2026-12-18T14:00:00Z' },
+    { at: NOW - 10 * 60 * 1000, used: 70, resetAt: '2026-12-18T14:00:00Z' },
+  ], NOW)
+  // 净速率 (70-40)/50min = 36%/h → 剩 20% ≈ 33min 耗尽 < 2h 重置 → 预警
+  assert.equal(paced.basis, 'window-delta')
+  assert.ok(Math.abs(paced.ratePerHour - 36) < 0.01, `rate ${paced.ratePerHour}`)
+  assert.equal(paced.exhaustsBeforeReset, true)
 })
 
 test('额度已耗尽：depleted 且 eta=0', () => {
@@ -122,15 +131,26 @@ test('边界：采样跨度不足 5 分钟不用于净速率；未来样本被�
   assert.equal(avg.basis, 'window-average')
 })
 
-test('边界：额度重置导致采样 used 回落时不产生负速率、不回退平均', () => {
+test('边界：额度重置导致采样 used 回落时剔除跨周期样本，回退订阅期平均', () => {
   const history = [
     { at: NOW - 30 * 60 * 1000, used: 900 },
     { at: NOW - 10 * 60 * 1000, used: 5 },
   ]
   const pace = paceOf(window({ used: 5, subscribeAt: '2026-12-18T10:00:00Z' }), history, NOW)
-  assert.equal(pace.ratePerHour, null)
-  assert.equal(pace.basis, 'window-delta')
+  // used=900 > 当前 5：上一周期残留（旧快照无 resetAt，按单调性剔除）→ 不产生负速率，回退平均配速
+  assert.equal(pace.basis, 'window-average')
+  assert.ok(Math.abs(pace.ratePerHour - 2.5) < 0.01, `rate ${pace.ratePerHour}`)
   assert.equal(pace.exhaustsBeforeReset, false)
+})
+
+test('边界：样本带 resetAt 且与当前窗口不同 → 严格剔除，不越过重置点差分', () => {
+  const history = [
+    { at: NOW - 30 * 60 * 1000, used: 900, resetAt: '2026-12-18T10:00:00Z' },  // 上一周期
+    { at: NOW - 10 * 60 * 1000, used: 5, resetAt: '2026-12-18T14:00:00Z' },    // 当前周期
+  ]
+  const pace = paceOf(window({ used: 5, subscribeAt: '2026-12-18T10:00:00Z' }), history, NOW)
+  assert.equal(pace.basis, 'window-average')
+  assert.ok(Math.abs(pace.ratePerHour - 2.5) < 0.01, `rate ${pace.ratePerHour}`)
 })
 
 test('边界：最新样本跨度不足 5 分钟时，向前找更早的合格采样算净速率', () => {

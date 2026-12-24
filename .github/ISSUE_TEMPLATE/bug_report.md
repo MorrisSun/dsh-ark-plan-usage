@@ -13,7 +13,7 @@ assignees: ''
 **环境**
 
 - DSH 版本（设置 → 关于，如 `0.3.0-rc.4`）：
-- 插件版本（如 `1.0.1`）：
+- 插件版本（如 `1.x.x`）：
 - 模型路由类型：官方 `dsh-volcengine-plugin`（provider `volcengine`，accessMode = ？） / `llm-pi-ai` 自定义路由（provider ID 与 baseURL 脱敏后贴出） / 其他：
 
 **复现步骤**

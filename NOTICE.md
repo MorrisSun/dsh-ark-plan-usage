@@ -20,7 +20,7 @@ This repository **does not contain** the source code, binaries, or assets of the
 
 ### Assets and data
 
-- `icon.svg` is original artwork for this project, released under the MIT License (not a DSH template icon).
+- `icon.svg` is original artwork for this project, released under the MIT License (not a DSH template icon). The small inline `GaugeIcon` used inside the popover/pill follows the gauge-outline glyph of DSH's native ActivityPill (MIT License, Copyright (c) 2026 DeepSeek); `CoinIcon` is original.
 - Documentation, test fixtures, and examples are original or fictional; they contain no real accounts, credentials, balances, or usage data.
 
 ### Usage note
@@ -49,7 +49,7 @@ When using this plugin to access Volcengine services, comply with Volcengine's t
 
 ### 资产与数据
 
-- `icon.svg` 为本项目原创绘制的图形，随项目以 MIT License 发布（非 DSH 模板图标）。
+- `icon.svg` 为本项目原创绘制的图形，随项目以 MIT License 发布（非 DSH 模板图标）。浮层 / pill 中的内联 `GaugeIcon` 沿用 DSH 原生 ActivityPill 的 gauge-outline 图形（MIT License，Copyright (c) 2026 DeepSeek）；`CoinIcon` 为本项目原创。
 - 文档、测试 fixture 与示例数据均为本项目原创或虚构，不含真实账号、真实 AK/SK、真实余额或真实用量数据。
 
 ### 使用提示

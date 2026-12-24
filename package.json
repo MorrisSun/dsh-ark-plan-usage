@@ -1,6 +1,6 @@
 {
   "name": "dsh-ark-plan-usage",
-  "version": "1.0.2",
+  "version": "1.1.0",
   "type": "module",
   "description": "非官方轻量插件：在输入框下方查看火山方舟套餐剩余额度、重置节奏与账户余额。",
   "main": "./index.js",

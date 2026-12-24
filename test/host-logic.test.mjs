@@ -26,8 +26,40 @@ test('路由识别：官方插件按 accessMode 给标签；llm-pi-ai 按 baseUR
   )
   assert.deepEqual(classifyProvider('ark-custom', {}), { volcengine: true, mode: null, tag: null })
   assert.deepEqual(classifyProvider('deepseek-account', {}), { volcengine: false, mode: null, tag: null })
-  // 空 route（投影尚未就绪）→ 不隐藏、不贴标签，按未知路由平铺展示
-  assert.deepEqual(classifyProvider('', {}), { volcengine: true, mode: null, tag: null })
+  // 空 route（投影尚未就绪）→ 按非火山处理：不发请求、不渲染，避免误判
+  assert.deepEqual(classifyProvider('', {}), { volcengine: false, mode: null, tag: null })
+  assert.deepEqual(classifyProvider('   ', {}), { volcengine: false, mode: null, tag: null })
+})
+
+test('baseURL 主机名严格匹配：路径/查询串欺骗、伪装后缀域名、非法 URL 均判非火山', () => {
+  // 查询串里塞 volces.com：旧的正则扫完整 URL 会误判，hostname 解析不会
+  assert.deepEqual(
+    classifyProvider('evil-entry', { piProviders: { 'evil-entry': { baseURL: 'https://evil.com/?next=https://volces.com/api/plan' } } }),
+    { volcengine: false, mode: null, tag: null },
+  )
+  // 伪装后缀域名：volces.com.evil.com 不以 .volces.com 结尾
+  assert.deepEqual(
+    classifyProvider('evil-entry', { piProviders: { 'evil-entry': { baseURL: 'https://volces.com.evil.com/api/plan' } } }),
+    { volcengine: false, mode: null, tag: null },
+  )
+  // 合法子域与裸域、带端口
+  assert.deepEqual(
+    classifyProvider('ark-a', { piProviders: { 'ark-a': { baseURL: 'https://volces.com/api/v3' } } }),
+    { volcengine: true, mode: 'paygo', tag: 'PayGo' },
+  )
+  assert.deepEqual(
+    classifyProvider('ark-b', { piProviders: { 'ark-b': { baseURL: 'https://volces.com:8443/api/plan' } } }),
+    { volcengine: true, mode: 'agent-plan', tag: 'Agent Plan' },
+  )
+  assert.deepEqual(
+    classifyProvider('ark-c', { piProviders: { 'ark-c': { baseURL: 'https://ark.bytepluses.com/api/coding/v3' } } }),
+    { volcengine: true, mode: 'coding-plan', tag: 'Coding Plan' },
+  )
+  // 非法 URL（无法解析）→ 非火山
+  assert.deepEqual(
+    classifyProvider('bad-url', { piProviders: { 'bad-url': { baseURL: 'not a url at all' } } }),
+    { volcengine: false, mode: null, tag: null },
+  )
 })
 
 test('粘贴拆分：AK:SK（首个冒号）、分号/逗号/制表符/空格/两行均支持；两段各 ≥8 字符', () => {

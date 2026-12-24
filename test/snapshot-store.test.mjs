@@ -77,3 +77,17 @@ test('recordAndSave：used 为 null 的条目不采样', (t) => {
   assert.strictEqual(out, store)
   assert.equal(fs.existsSync(file), false)
 })
+
+test('recordAndSave：可选 resetAt 周期标识随样本落盘（兼容无该字段的旧条目）', (t) => {
+  const dir = tmpDir()
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }))
+  const file = path.join(dir, 'snapshots.json')
+  const now = 1_800_000_000_000
+  const next = recordAndSave(file, { version: 1, samples: {} }, [
+    ['agent-plan:5h', 100, 2000, '2026-12-18T14:00:00Z'],
+    ['coding-plan:5h', 30, 100],
+  ], now)
+  assert.deepEqual(next.samples['agent-plan:5h'], [{ at: now, used: 100, total: 2000, resetAt: '2026-12-18T14:00:00Z' }])
+  assert.deepEqual(next.samples['coding-plan:5h'], [{ at: now, used: 30, total: 100 }])
+  assert.deepEqual(loadSnapshots(file).samples, next.samples)
+})
