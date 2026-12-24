@@ -1,44 +1,59 @@
-# Volcengine Ark helper
+# Volcengine Ark helper (火山方舟助手)
+
+<p align="center">
+  <img src="icon.svg" width="72" alt="Volcengine Ark helper icon">
+</p>
+
+[![test](https://github.com/MorrisSun/dsh-ark-plan-usage/actions/workflows/test.yml/badge.svg)](https://github.com/MorrisSun/dsh-ark-plan-usage/actions/workflows/test.yml)
+[![Release](https://img.shields.io/github/v/release/MorrisSun/dsh-ark-plan-usage)](https://github.com/MorrisSun/dsh-ark-plan-usage/releases/latest)
+[![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
+![DSH](https://img.shields.io/badge/DSH-%E2%89%A50.3.0--rc.4-blue)
 
 [简体中文](README.md) | English
 
-**Unofficial DeepSeek Harness plugin · v1.0.1 · MIT**
-
-Shows remaining plan quota, reset countdown, and available account balance below the composer when you use a Volcengine Ark model. Read-only, zero telemetry, and credentials stay in the local DSH credential store.
+An **unofficial** lightweight DeepSeek Harness plugin: on Volcengine Ark models it shows remaining plan quota, a live reset countdown, and your account balance below the composer. Read-only queries, zero third-party runtime dependencies, no build scripts, no telemetry; your AK/SK never leaves the local DSH credential store.
 
 > **Unofficial notice**: This is an independent community project, not affiliated with, endorsed by, or sponsored by DeepSeek or Volcengine / ByteDance. Names and trademarks belong to their respective owners; see [NOTICE.md](NOTICE.md).
 
+> **Note on language**: the plugin's built-in UI and error messages are currently **Chinese only**. Chinese button names are given in parentheses next to their English translations below (e.g. **Save (保存)**).
+
+## Preview
+
+![Preview](docs/preview.png)
+
+> Quotas, balances, times, and the account mask in the preview are sanitized, fictional sample data.
+
 ## Features
 
-- **Composer pill**: `[Agent Plan] 5h剩 78% 2h15m重置 · 余额 ¥64.20` — the tightest quota window, a live reset countdown, and available balance.
-- **Popover**: 5h / weekly / monthly progress bars, live countdown computed from `resetAt`, pace warning, balance details, masked account label, Refresh and Settings.
-- **Ark models only**: the pill is hidden automatically on DeepSeek and other models. This is fixed behavior with no toggle.
-- **Read-only and least privilege**: only read-only Volcengine OpenAPI calls; no cloud resource is modified, no model route is registered, and no tool is injected into the LLM.
-- No bundled third-party runtime dependencies, no build scripts, no telemetry or analytics.
+- **Composer pill**: `[Agent Plan] 5h剩 78% 2h15m重置 · 余额 ¥64.20` — the tightest quota window, a live reset countdown, and available balance; error / unconfigured states show their own status text.
+- **Popover**: 5-hour / weekly / monthly progress bars, a live countdown computed from `resetAt`, pace warnings, balance details, a masked account label, Refresh and Settings.
+- **Ark models only**: the pill is hidden automatically on DeepSeek and other models (fixed behavior, no toggle).
+- **Read-only, least privilege**: only read-only Volcengine OpenAPI calls; no cloud resources are modified, no model routes registered, no tools injected into the LLM.
+- Zero third-party runtime dependencies, plain ESM JavaScript, no build / install scripts.
 
 Amounts, quotas, and account masks in examples are illustrative, not real account data.
 
 ## Requirements
 
 - DeepSeek Harness: `engines.dsh >=0.3.0-rc.4 <0.4.0-0` (tested on 0.3.0-rc.4 only).
-- A Volcengine Ark model route in the current session: `dsh-volcengine-plugin` is recommended; `llm-pi-ai` routes whose `baseURL` points to `volces.com` / `bytepluses.com` are also recognized.
-- A Volcengine IAM sub-account **AccessKey (AK/SK)**, preferably with read-only policies only:
-  - `ArkReadOnlyAccess` (plan quotas and tiers)
-  - `BillingReadOnlyAccess` (account balance)
-- **Do not use an Ark inference API key (`ark-…`)**: it cannot call the quota or balance APIs.
+- A Volcengine Ark model route in the session:
+  - the official `dsh-volcengine-plugin` (provider `volcengine`), tagged Agent Plan / Coding Plan / PayGo from its `accessMode`;
+  - or an `llm-pi-ai` custom route whose `baseURL` points to `volces.com` / `bytepluses.com`: a path containing `/api/plan` → Agent Plan, `/api/coding` → Coding Plan, anything else → PayGo;
+  - provider IDs starting with `ark` or containing `volc` are treated as Volcengine (no tag, flattened display).
+- A Volcengine IAM sub-account **AccessKey (AK/SK)**; read-only policies only (see "Configure credentials").
 
 ## Installation
 
 ### Option 1: Plugin index (recommended)
 
-1. Enable the experimental "custom plugin index" in the DSH Plugins page.
+1. Enable the experimental "custom plugin index" on the DSH Plugins page.
 2. Open **Discover → Add index source** and enter:
 
    ```text
    https://raw.githubusercontent.com/MorrisSun/dsh-ark-plan-usage/main/market/index.json
    ```
 
-3. Search for "Volcengine Ark helper" (火山方舟助手) and install.
+3. Search for 火山方舟助手 ("Volcengine Ark helper") and install.
 
 ### Option 2: CLI (GitHub source)
 
@@ -46,43 +61,62 @@ Amounts, quotas, and account masks in examples are illustrative, not real accoun
 dsh plugin --profile <profile> add github:MorrisSun/dsh-ark-plan-usage
 ```
 
-- Replace `<profile>` with the target profile name (for example `web`; the desktop profile on this machine is `desktop`).
-- Pin a commit when you want reproducible installs: `github:MorrisSun/dsh-ark-plan-usage#<commit>`.
-- This is plain ESM JavaScript with **no build step**: no `prepare` script and no pnpm `allowBuilds` grant is needed.
+- Replace `<profile>` with the target profile name (for example `web` or `desktop`).
+- Pin a commit for reproducible installs: `github:MorrisSun/dsh-ark-plan-usage#<commit>`.
+- Plain ESM JavaScript with **no build step**: no `prepare` script and no pnpm `allowBuilds` grant needed.
 - `dsh plugin add` requires the `dsh` CLI. On desktop you can also pass the `github:` spec to "Add plugin" in the Plugins page.
 
 ### Option 3: Prebuilt Release package
 
-Download `dsh-ark-plan-usage-1.0.1.tgz` from the [v1.0.1 Release](https://github.com/MorrisSun/dsh-ark-plan-usage/releases/tag/v1.0.1), then:
+Download `dsh-ark-plan-usage-<version>.tgz` from the [latest Release](https://github.com/MorrisSun/dsh-ark-plan-usage/releases/latest), then:
 
 ```sh
-dsh plugin --profile <profile> add ./dsh-ark-plan-usage-1.0.1.tgz
+dsh plugin --profile <profile> add ./dsh-ark-plan-usage-<version>.tgz
 ```
 
 After installation, make sure the plugin is enabled. If the pill does not appear immediately, press **F5** to refresh the page (the DSH front end may need a repaint after a hot plugin reload).
 
 ## Configure credentials
 
-1. Switch to a Volcengine Ark model; the pill shows `火山方舟助手 · 未配置 AK/SK`.
-2. Click the pill → paste `AK:SK` (or fill AccessKey ID and Secret Access Key separately) → **Save**.
-3. Click **Test connection** to check both permissions: the Ark check and the Billing check each return 200 / 401 / 403 with a readable explanation.
-4. **Clear** removes the stored AK/SK (environment variables are used again afterwards).
+1. Switch to a Volcengine Ark model; the pill shows `火山方舟助手 · 未配置 AK/SK` (credentials not configured).
+2. Click the pill → paste `AK:SK` into **粘贴 AK/SK** ("Paste AK/SK"; spaces, commas, semicolons, or two lines also work — a recognized pair fills the two fields and clears the paste box) → **Save (保存)**.
+3. Click **Test connection (测试连接)** to check both permissions: the Ark check and the Billing check each return 200 / 401 / 403 with a readable explanation. It tests the **saved** credentials, not the unsaved text in the input fields.
+4. **Clear (清除)** removes the stored AK/SK (environment variables are used again afterwards).
 
-Alternatively, set environment variables before starting DSH (any alias works):
+<details>
+<summary><strong>Least-privilege IAM setup (recommended)</strong></summary>
+
+1. In the Volcengine console open "IAM · 用户与角色" and create a **sub-user** (do not use the root account's AK).
+2. Grant that sub-user exactly two **read-only** system policies:
+   - `ArkReadOnlyAccess` (plan quotas and tiers)
+   - `BillingReadOnlyAccess` (account balance)
+3. Create an **AccessKey** on the sub-user page: the AccessKey ID and Secret Access Key are generated as a pair; the Secret is shown in full only once — save it immediately.
+4. Back in the plugin settings, paste `AK:SK` and save; **Test connection (测试连接)** should show 正常（200）for both checks.
+
+⚠️ **Never use an Ark inference API key (`ark-…`)**: it cannot call the quota or balance APIs.
+If you suspect a leak, disable or rotate that AccessKey in the Volcengine console immediately.
+
+</details>
+
+### Environment variables (optional)
+
+Alternatively, set environment variables before starting DSH. Resolution priority matches the code: **DSH credential store → default variable names → alias pairs**. A source must supply AK and SK as a pair (a missing half is skipped; sources are never mixed). After **Clear (清除)**, the plugin falls back to any existing `VOLC_*` variables on your machine.
 
 | Purpose | Variable names |
 | --- | --- |
-| AccessKey ID | `ARK_ACCESS_KEY_ID`, `VOLC_ACCESS_KEY`, `VOLC_ACCESSKEY`, `VOLC_ACCESS_KEY_ID`, `VOLCENGINE_ACCESS_KEY` |
-| Secret Access Key | `ARK_ACCESS_KEY_SECRET`, `VOLC_SECRET_KEY`, `VOLC_SECRETKEY`, `VOLCENGINE_SECRET_KEY` |
+| Default references (highest priority) | `ARK_ACCESS_KEY_ID` + `ARK_ACCESS_KEY_SECRET` |
+| Alias pairs (in order) | `VOLC_ACCESS_KEY` + `VOLC_SECRET_KEY`; `VOLC_ACCESSKEY` + `VOLC_SECRETKEY`; `VOLC_ACCESS_KEY_ID` + `VOLC_SECRET_KEY`; `VOLCENGINE_ACCESS_KEY` + `VOLCENGINE_SECRET_KEY`; `VOLC_ACCESS_KEY` + `VOLC_SECRET_ACCESS_KEY` |
 
-> Never put AK/SK in repositories, chats, issues, or screenshots. If you suspect a leak, disable or rotate that AccessKey in the Volcengine console immediately.
+> Never put AK/SK in repositories, chats, issues, or screenshots.
 
 ## Usage
 
-- **Pill**: `[Agent Plan]` / `[Coding Plan]` / `[PayGo]` is the route tag, followed by the tightest quota window with its reset countdown, then the available balance. Yellow means the window is projected to run out before reset; red means the window is exhausted or authentication failed.
-- **Popover** (click the pill): three quota windows (AFP plans show "remaining / total"; Coding Plan shows percentages), pace warnings, balance details, masked account label (`AKLT…last4`), **Refresh** (15 s debounce), and **Settings**.
+- **Pill**: `[Agent Plan]` / `[Coding Plan]` / `[PayGo]` is the route tag, followed by the tightest quota window with its live reset countdown, then the available balance.
+  - Colors: progress bars turn yellow at **≥ 85%** usage; red when the window is projected to run out before reset, already exhausted, or authentication failed; a small yellow dot appears on the pill when the Agent Plan daily limit (`AFPDaily`) is used up (the popover title shows 日限额已用尽).
+  - Status text: unconfigured credentials, authentication failure, request failure, and "no data" states are shown directly on the pill (route tag preserved).
+- **Popover** (click the pill): three quota windows (AFP plans show "remaining / total"; Coding Plan shows percentages), pace warnings, balance details, the masked account label (`AKLT…last4`), **Refresh (刷新)** (15-second debounce, shows 刷新中… while running) and **Settings (设置)**.
 - Click outside or press **Esc** to close; the popover repositions above the composer when Settings expands or collapses.
-- Refresh behavior: successful results are cached for 60 s; while the pill is visible the data is polled every 5 minutes. On network/upstream failure the last good snapshot is kept with a "stale since …" note; 401/403 errors are shown directly instead of masking them with old data. With no credentials, no fake ¥0 is displayed.
+- Refresh behavior: successful results are cached for 60 s; while the pill is visible the data is polled every 5 minutes. On network/upstream failure the last good snapshot is kept with a "stale since MM-DD HH:mm" note; 401/403 errors are shown directly instead of being masked by old data. With no credentials, no fake ¥0 is displayed.
 
 ## Configuration
 
@@ -91,7 +125,7 @@ Edit values in the plugin manager. Defaults work for most users.
 | Field | Default | Meaning |
 | --- | --- | --- |
 | `accessKeyIdEnv` / `accessKeySecretEnv` | `ARK_ACCESS_KEY_ID` / `ARK_ACCESS_KEY_SECRET` | DSH credential reference names for AK/SK |
-| `region` / `openApiHost` | `cn-beijing` / `open.volcengineapi.com` | Volcengine control-plane region and host (advanced users only) |
+| `region` / `openApiHost` | `cn-beijing` / `open.volcengineapi.com` | Volcengine control-plane region and host (`openApiHost` accepts a plain hostname only; advanced users) |
 | `products` | `[agent-plan, coding-plan]` | Plans queried in order when the route cannot be classified |
 | `includeBalance` | `true` | Whether to query account balance |
 | `cacheSeconds` | `60` | Success cache TTL in seconds (10–3600) |
@@ -100,44 +134,45 @@ Edit values in the plugin manager. Defaults work for most users.
 
 ## Privacy and data
 
-- **No data is collected or uploaded to the project author or any analytics service**; there is no telemetry, no advertising, and no extra cookie.
+- **No data is collected or uploaded to the project author or any analytics service**; no telemetry, no ads, no extra cookies.
 - The only outbound request is sent by the plugin host directly to `https://<openApiHost>` (default `open.volcengineapi.com`), signed with your AK/SK, calling three read-only operations: `GetAFPUsage`, `GetCodingPlanUsage`, and `QueryBalanceAcct`. It is direct communication between you and Volcengine and is subject to Volcengine's terms of service and privacy policy.
 - Local storage:
-  - **AK/SK**: DSH credential store, by default under the references `ARK_ACCESS_KEY_ID` / `ARK_ACCESS_KEY_SECRET`. Only the plugin host reads them; they are never sent to the browser and never written to logs.
-  - **Pace snapshots**: `~/.dsh/ark-plan-usage/pace-snapshots.json`, containing only per-window usage samples (`at`, `used`, `total`) — no AK/SK, account ID, or balance.
-- Deleting data: use **Clear** in plugin settings to remove the AK/SK; delete the snapshot file to remove pace history; disabling/uninstalling the plugin stops all requests.
+  - **AK/SK**: DSH credential store, by default under the references `ARK_ACCESS_KEY_ID` / `ARK_ACCESS_KEY_SECRET`. Only the host reads them; they are never sent to the browser and never written to logs.
+  - **Pace snapshots**: `~/.dsh/ark-plan-usage/pace-snapshots.json`, containing only per-window usage samples (timestamp, used, total). Keys are prefixed with an irreversible short account hash — no plaintext AK / account IDs on disk — and switching AKs never mixes histories.
+- Deleting data: **Clear (清除)** removes the AK/SK; delete the snapshot file to remove pace history; disabling/uninstalling the plugin stops all requests.
 - Use only Volcengine accounts and credentials you are authorized to access, and comply with applicable law and Volcengine's terms.
 
 ## Security
 
-- The plugin exposes only two read-only `GET` routes: `/api/ark-plan-usage` (with optional `?refresh=1&provider=`) and `/api/ark-plan-usage/test`. There is no state-changing route; unauthenticated requests receive 401 from the DSH Web session layer.
-- Only read-only Volcengine permissions are needed; requests are sent over HTTPS.
-- The UI renders React text nodes only (no `innerHTML`/`eval`); there are no install scripts and no third-party runtime dependencies.
+- The plugin exposes only two read-only `GET` routes: `/api/ark-plan-usage` (with optional `?refresh=1&provider=`) and `/api/ark-plan-usage/test`. There is no state-changing route; non-GET requests receive 405, and unauthenticated requests receive 401 from the DSH Web session layer.
+- Only read-only Volcengine permissions are needed; requests are sent over HTTPS; `openApiHost` is validated as a plain hostname.
+- The UI renders React text nodes only (no `innerHTML`/`eval`); no install scripts and no third-party runtime dependencies.
 - Vulnerability reporting and the security boundary are described in [SECURITY.md](SECURITY.md). Please report privately through GitHub Security Advisories and never paste credentials into a public issue.
 
-## Troubleshooting
+## Known limitations
 
-| Symptom | Cause and fix |
-| --- | --- |
-| No pill | Shown only on Volcengine Ark models. Confirm the plugin is enabled and the session uses an Ark route; press F5 after enabling |
-| "未配置 AK/SK" | Click the pill → fill and save credentials in Settings, or set the environment variables |
-| Pill turns red: authentication failed | AK/SK invalid or disabled; re-enter them and use Test connection to see the 401 reason |
-| Balance shows "缺少账单只读权限（BillingReadOnlyAccess）" | Grant `BillingReadOnlyAccess` to that sub-account, then refresh |
-| "更新失败，显示 … 的快照" | Network timeout, throttling, or upstream error; the last good data is preserved — refresh manually later |
-| No free inference quota or Team seat entries | Not included in v1.0 (pending upstream confirmation) |
+- Tested on DSH 0.3.0-rc.4 only; re-test this plugin after upgrading DSH.
+- Upstream API or official-plugin changes may break data retrieval. This is an unofficial project provided without warranty (see the MIT License).
+- Not included (pending upstream confirmation): free inference quota, Team seat quota, `~/.arkcli` login fallback, per-route independent AK/SK.
+- The built-in UI and error messages are Chinese-only (English users can follow this document).
 
-## Compatibility
+## Upgrade & uninstall
 
-- `engines.dsh`: `>=0.3.0-rc.4 <0.4.0-0`; tested on DSH 0.3.0-rc.4 only. Re-test this plugin after upgrading DSH.
-- Upstream API or `dsh-volcengine-plugin` changes may break data retrieval. This is an unofficial project provided without warranty (see the MIT License).
+- **Upgrade**: check updates in the plugin manager; index users reinstall the new version from Discover; CLI users re-run `dsh plugin add` (update the pinned commit if you used one). See [CHANGELOG.md](CHANGELOG.md) for changes.
+- **Uninstall**: disable/remove the plugin on the DSH Plugins page. To purge pace history, delete `~/.dsh/ark-plan-usage/pace-snapshots.json` (safe to skip); click **Clear (清除)** before uninstalling to drop stored AK/SK.
 
 ## Development and testing
 
 ```sh
-node --test   # 44 tests: signing vector, 403 degradation, timeout snapshot, route detection, pace boundaries, parsing fixtures, snapshot persistence, client loading, release manifest
+node --test
 ```
 
-Plain ESM JavaScript with Node's built-in test runner; no build step and no third-party runtime dependencies.
+Plain ESM JavaScript with Node's built-in test runner: signing vectors, route detection, pace boundaries, parsing fixtures, snapshot persistence, host integration (mock fetch / ctx), client state rendering, and the release manifest. No build step, no third-party runtime dependencies.
+
+## Feedback
+
+- Please open [GitHub Issues](https://github.com/MorrisSun/dsh-ark-plan-usage/issues) for bugs and suggestions (use the bug template with DSH version, plugin version, route type, and a **sanitized** Test-connection result).
+- **Never** paste AK, Secret Access Key, full request headers, or logs containing credentials into issues/discussions; report vulnerabilities privately per [SECURITY.md](SECURITY.md).
 
 ## License and notices
 
