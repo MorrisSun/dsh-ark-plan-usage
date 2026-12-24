@@ -28,7 +28,7 @@
           "source": {
             "type": "git",
             "url": "https://github.com/MorrisSun/dsh-ark-plan-usage",
-            "commit": "1adcbc13d92dbf8610b81e4febddc53ef6df4f8e"
+            "commit": "84a57f41d3299dcba6f46272a8056b956c2b8463"
           },
           "engines": {
             "dsh": ">=0.3.0-rc.4 <0.4.0-0"
