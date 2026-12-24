@@ -13,6 +13,21 @@ window.__ModuleLoader__.load({
     const DEFAULT_REFS = { accessKeyId: 'ARK_ACCESS_KEY_ID', accessKeySecret: 'ARK_ACCESS_KEY_SECRET' }
     const CURRENCY_SYMBOLS = { CNY: '¥', USD: '$', EUR: '€', GBP: '£', JPY: 'JP¥', KRW: '₩', HKD: 'HK$', TWD: 'NT$', SGD: 'S$', CAD: 'C$', AUD: 'A$' }
 
+    /** 与宿主 credentials.js 的 parsePastedCredentials 同规则：AK:SK（首个冒号）、空格/逗号/分号/制表/换行分隔。 */
+    const parsePairText = text => {
+      let candidates = String(text ?? '').split(/[\r\n;；,，\t ]+/).map(part => part.trim()).filter(Boolean)
+      if (candidates.length === 1 && candidates[0].includes(':')) {
+        const index = candidates[0].indexOf(':')
+        const id = candidates[0].slice(0, index).trim()
+        const sk = candidates[0].slice(index + 1).trim()
+        candidates = id && sk ? [id, sk] : []
+      }
+      if (candidates.length === 2 && candidates.every(part => part.length >= 8 && !/\s/.test(part))) {
+        return { accessKeyId: candidates[0], secretKey: candidates[1] }
+      }
+      return null
+    }
+
     const remainingOf = percent => percent == null ? null : Math.max(0, Math.min(100, 100 - percent))
     const fmtPercent = percent => percent == null ? '—' : `${Math.round(percent * 10) / 10}%`
     const fmtNumber = value => value == null ? '—' : Intl.NumberFormat('zh-CN', { maximumFractionDigits: 2 }).format(value)
@@ -163,6 +178,15 @@ window.__ModuleLoader__.load({
 .arku-test-ok { color: var(--dsw-alias-state-success-primary); }
 .arku-test-bad { color: var(--dsw-alias-state-error-primary); }
 `
+    const STYLE_ID = 'arku-plan-usage-style'
+    /** 挂载时注入单例样式节点：倒计时 tick 重渲染不再反复挂载/比对 <style>。 */
+    function ensureStyle() {
+      if (typeof document === 'undefined' || document.getElementById(STYLE_ID)) return
+      const node = document.createElement('style')
+      node.id = STYLE_ID
+      node.textContent = CSS
+      document.head.appendChild(node)
+    }
 
     /** 进度条行：色仅语义化（warn/error），正常态用原生次级色。 */
     function barRow(window, label, nowMs) {
@@ -259,6 +283,7 @@ window.__ModuleLoader__.load({
         const [settingsOpen, setSettingsOpen] = useState(false)
         const [testResult, setTestResult] = useState(null)
         const [busy, setBusy] = useState(false)
+        const [refreshing, setRefreshing] = useState(false)
         const [notice, setNotice] = useState(null)
         const [accessKeyId, setAccessKeyId] = useState('')
         const [secretKey, setSecretKey] = useState('')
@@ -293,6 +318,7 @@ window.__ModuleLoader__.load({
           const ticker = setInterval(() => { if (visibleRef.current) setTick(value => value + 1) }, 30000)
           return () => { clearInterval(timer); clearInterval(ticker) }
         }, [load])
+        useEffect(() => { ensureStyle() }, [])
 
         useEffect(() => {
           if (!open) return
@@ -327,15 +353,7 @@ window.__ModuleLoader__.load({
             const id = accessKeyId.trim()
             const sk = secretKey.trim()
             const pasted = pasteText.trim()
-            let parsedPair = null
-            if (pasted) {
-              const parts = pasted.split(/[\r\n;；,，\t]+/).map(part => part.trim()).filter(Boolean)
-              if (parts.length >= 2 && parts.every(part => part.length >= 8)) parsedPair = { accessKeyId: parts[0], secretKey: parts[1] }
-              else if (pasted.includes(':')) {
-                const [a, b] = pasted.split(':').map(part => part.trim())
-                if (a && b) parsedPair = { accessKeyId: a, secretKey: b }
-              }
-            }
+            const parsedPair = pasted ? parsePairText(pasted) : null
             const finalId = parsedPair?.accessKeyId ?? id
             const finalSk = parsedPair?.secretKey ?? sk
             if (!finalId && !finalSk) { setNotice('请至少填写一项'); return }
@@ -385,11 +403,13 @@ window.__ModuleLoader__.load({
         }
 
         const refreshWithDebounce = () => {
+          if (refreshing) return
           const now = Date.now()
           if (now - lastRefreshRef.current < 15000) { setNotice('刷新太快，请 15 秒后再试'); return }
           lastRefreshRef.current = now
           setNotice(null)
-          load(true)
+          setRefreshing(true)
+          load(true).finally(() => setRefreshing(false))
         }
 
         // --- L1 常驻条：只放最核心的 2-3 个信号 ---
@@ -398,6 +418,7 @@ window.__ModuleLoader__.load({
         const tightest = tightestWindow(items, Date.now())
         const balance = payload?.balance
         const authInvalid = items.some(item => item.error?.code === 'CREDENTIAL')
+          || balance?.error?.code === 'invalid-credential' // 余额链路的凭证失效同样触发鉴权失效提示
         const planParts = []
         if (tightest) {
           const label = WINDOW_LABELS[tightest.window.label] ?? tightest.window.label
@@ -425,6 +446,14 @@ window.__ModuleLoader__.load({
         else if (payload?.fetchedAt) summaryText = '火山方舟助手 · 暂无数据'
         if (tightest?.window.pace?.exhaustsBeforeReset && tone !== 'error') tone = 'warn'
 
+        // 错误/未配置状态：保留路由标签并拼接状态文案，避免只显示孤立的 [tag]；
+        // 正常状态没有额度/余额段时（如刚拿到路由但暂无数据）同样退回 summaryText。
+        const errorState = Boolean(state.error || missing || payload?.ok === false || authInvalid)
+        const statusSegments = errorState
+          ? [...(tag ? [{ text: `[${tag}]`, className: 'arku-tag' }] : []), { text: summaryText.replace(/^火山方舟助手 · /, '') }]
+          : null
+        const pillSegments = statusSegments ?? (l1Segments.length > (tag ? 1 : 0) ? l1Segments : null)
+
         const dailyDot = items.some(item => item.daily && item.daily.quota > 0 && (item.daily.used ?? 0) >= item.daily.quota)
         const subscribedItems = items.filter(item => !item.error && Array.isArray(item.windows) && item.windows.length > 0)
         const failedItems = items.filter(item => item.error)
@@ -435,12 +464,20 @@ window.__ModuleLoader__.load({
             h('span', { className: 'arku-field-label' }, '粘贴 AK/SK'),
             h('input', {
               className: 'arku-input', value: pasteText,
+              onPaste: event => {
+                const pair = parsePairText(event.clipboardData?.getData('text'))
+                if (!pair) return // 不成对时交给默认粘贴，用户可手动整理
+                event.preventDefault()
+                setAccessKeyId(pair.accessKeyId)
+                setSecretKey(pair.secretKey)
+                setPasteText('')
+                setNotice('已识别 AK/SK，请点击「保存」')
+              },
               onChange: event => {
                 const text = event.target.value
                 setPasteText(text)
-                const parts = text.split(/[\r\n;；,，\t]+/).map(part => part.trim()).filter(Boolean)
-                if (parts.length >= 2) { setAccessKeyId(parts[0]); setSecretKey(parts[1]) }
-                else if (text.includes(':')) { const [a, b] = text.split(':').map(part => part.trim()); if (a && b) { setAccessKeyId(a); setSecretKey(b) } }
+                const pair = parsePairText(text)
+                if (pair) { setAccessKeyId(pair.accessKeyId); setSecretKey(pair.secretKey) }
               },
               placeholder: 'AK:SK 或分两行粘贴', autoComplete: 'off', spellCheck: false,
             }),
@@ -458,6 +495,10 @@ window.__ModuleLoader__.load({
             h('button', { type: 'button', className: 'arku-button', disabled: busy, onClick: runTest }, '测试连接'),
             !missing ? h('button', { type: 'button', className: 'arku-button', disabled: busy, onClick: clearKeys }, '清除') : null,
           ),
+          h('p', { className: 'arku-hint' },
+            pasteText || accessKeyId || secretKey
+              ? '「测试连接」检测的是已保存的凭据：输入框中的修改尚未保存，先点「保存」再测试。'
+              : '「测试连接」检测的是已保存的凭据（DSH 凭据库或环境变量）。'),
           testResult ? h('div', { className: 'arku-test' },
             testResult.message ? h('p', { className: 'arku-error' }, testResult.message) : null,
             testResult.account ? h('div', { className: 'arku-test-row' }, h('span', { className: 'arku-muted' }, '当前账号'), h('span', null, `${testResult.account}（来源 ${testResult.source}）`)) : null,
@@ -511,7 +552,7 @@ window.__ModuleLoader__.load({
             h('div', { className: 'arku-footer' },
               h('span', { className: 'arku-footer-note' }, `当前账号：${payload?.account?.label ?? '未配置'}`),
               h('span', { className: 'arku-actions' },
-                h('button', { type: 'button', className: 'arku-link', disabled: busy, onClick: refreshWithDebounce }, busy ? '刷新中…' : '刷新'),
+                h('button', { type: 'button', className: 'arku-link', disabled: refreshing || busy, onClick: refreshWithDebounce }, refreshing ? '刷新中…' : '刷新'),
                 h('button', { type: 'button', className: 'arku-link', onClick: () => { setSettingsOpen(value => !value); setNotice(null) } }, settingsOpen ? '收起设置' : '设置'),
               ),
             ),
@@ -520,7 +561,6 @@ window.__ModuleLoader__.load({
         ) : null
 
         return h('span', { ref: rootRef, style: { anchorName }, className: 'arku-anchor', 'data-arku-stat': 'usage' },
-          h('style', null, CSS),
           h('button', {
             type: 'button',
             className: `arku-pill${tone ? ` arku-pill--${tone}` : ''}`,
@@ -531,9 +571,9 @@ window.__ModuleLoader__.load({
             onClick: () => { setOpen(value => !value) },
           },
             h(GaugeIcon),
-            h('span', { className: 'arku-label' },
-              l1Segments.length > 0
-                ? l1Segments.flatMap((segment, index) => [
+          h('span', { className: 'arku-label' },
+              pillSegments
+                ? pillSegments.flatMap((segment, index) => [
                   index > 0 ? h('span', { key: `sep-${index}`, className: 'arku-sep', 'aria-hidden': true }, '·') : null,
                   h('span', { key: `seg-${index}`, className: segment.className ?? undefined }, segment.text),
                 ])

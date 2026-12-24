@@ -132,3 +132,15 @@ test('边界：额度重置导致采样 used 回落时不产生负速率、不�
   assert.equal(pace.basis, 'window-delta')
   assert.equal(pace.exhaustsBeforeReset, false)
 })
+
+test('边界：最新样本跨度不足 5 分钟时，向前找更早的合格采样算净速率', () => {
+  const history = [
+    { at: NOW - 30 * 60 * 1000, used: 100 },
+    { at: NOW - 2 * 60 * 1000, used: 140 },
+    { at: NOW - 30 * 1000, used: 160 },
+  ]
+  const pace = paceOf(window({ used: 160, subscribeAt: null }), history, NOW)
+  // 取 NOW-30m → NOW-30s 的跨度（29.5min ≥ 5min）：净速率 60/29.5min ≈ 122 AFP/h，而不是退回平均配速
+  assert.equal(pace.basis, 'window-delta')
+  assert.ok(Math.abs(pace.ratePerHour - (60 / (29.5 / 60))) < 0.01, `rate ${pace.ratePerHour}`)
+})

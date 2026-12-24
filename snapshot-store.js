@@ -2,7 +2,7 @@
 import fs from 'node:fs'
 import path from 'node:path'
 import os from 'node:os'
-import { HISTORY_MAX_AGE_MS, HISTORY_MAX_SAMPLES } from './pace.js'
+import { recordSample } from './pace.js'
 
 export function defaultSnapshotFile() {
   return path.join(os.homedir(), '.dsh', 'ark-plan-usage', 'pace-snapshots.json')
@@ -20,11 +20,11 @@ export function loadSnapshots(file) {
   return { version: 1, samples: {} }
 }
 
-/** 原子写回（tmp + rename）；失败静默并返回 false。 */
+/** 原子写回（tmp + rename，临时文件带进程/随机后缀避免并发冲突）；失败静默并返回 false。 */
 export function saveSnapshots(file, store) {
   try {
     fs.mkdirSync(path.dirname(file), { recursive: true })
-    const tmp = `${file}.tmp`
+    const tmp = `${file}.${process.pid}.${Math.random().toString(36).slice(2, 8)}.tmp`
     fs.writeFileSync(tmp, JSON.stringify(store), 'utf8')
     fs.renameSync(tmp, file)
     return true
@@ -33,21 +33,16 @@ export function saveSnapshots(file, store) {
   }
 }
 
-/** 合并一次采样（沿用 pace.js 的去重与裁剪规则），需要时先裁掉过期项再落盘。 */
+/** 合并一次采样（委托 pace.js 的 recordSample：同值去重 + 超龄/条数裁剪），有变化才原子落盘。 */
 export function recordAndSave(file, store, entries, now) {
-  let next = { version: 1, samples: { ...store.samples } }
+  const base = store && typeof store === 'object' ? store : { version: 1, samples: {} }
+  let next = base
   for (const [key, used, total] of entries) {
-    if (used == null) continue
-    const list = Array.isArray(next.samples[key]) ? next.samples[key].slice() : []
-    const last = list[list.length - 1]
-    if (last && last.used === used && now - last.at < 10 * 60 * 1000) continue
-    list.push({ at: now, used, ...(total != null ? { total } : {}) })
-    const cutoff = now - HISTORY_MAX_AGE_MS
-    next.samples[key] = list.filter(sample => sample.at >= cutoff).slice(-HISTORY_MAX_SAMPLES)
+    next = recordSample(next, key, used, total, now)
   }
   // 长期不用的窗口键也做总量裁剪，避免无限增长。
-  next.samples = Object.fromEntries(Object.entries(next.samples).slice(-256))
-  const changed = JSON.stringify(next) !== JSON.stringify(store)
+  next = { version: 1, samples: Object.fromEntries(Object.entries(next.samples).slice(-256)) }
+  const changed = JSON.stringify(next) !== JSON.stringify(base)
   if (changed) saveSnapshots(file, next)
-  return changed ? next : store
+  return changed ? next : base
 }

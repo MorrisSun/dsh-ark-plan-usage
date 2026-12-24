@@ -78,3 +78,21 @@ test('客户端与宿主身份一致：module id / slot id 对齐包名，cordis
   assert.ok(!patch.includes('alwaysVisible'), '不应再有 alwaysVisible 选项')
   assert.ok(!patch.includes('useArkcli') && !patch.includes('showTeamSeat'))
 })
+
+test('市场索引：JSON 合法、结构与版本一致，内联图标与 icon.svg 内容一致', () => {
+  const index = JSON.parse(read('market/index.json'))
+  assert.equal(index.format, 1)
+  assert.equal(index.plugins.length, 1)
+  const plugin = index.plugins[0]
+  assert.equal(plugin.name, pkg.name)
+  assert.equal(plugin.author, 'Morris')
+  assert.match(plugin.homepage, /^https:\/\/github\.com\/MorrisSun\/dsh-ark-plan-usage/)
+  const [version] = plugin.versions
+  assert.equal(version.version, pkg.version)
+  assert.equal(version.source.type, 'git')
+  assert.match(version.source.commit, /^[0-9a-f]{40}$/)
+  assert.equal(version.engines?.dsh, pkg.engines.dsh)
+  assert.match(plugin.icon, /^data:image\/svg\+xml;base64,/)
+  const decoded = Buffer.from(plugin.icon.slice('data:image/svg+xml;base64,'.length), 'base64').toString('utf8')
+  assert.equal(decoded, read('icon.svg'))
+})

@@ -2,9 +2,17 @@
  * 路由识别、凭据解析与脱敏。纯函数，可单测。
  */
 
-/** 常见环境变量别名（按优先级）。 */
-export const AK_ENV_ALIASES = ['VOLC_ACCESS_KEY', 'VOLC_ACCESSKEY', 'VOLC_ACCESS_KEY_ID', 'VOLCENGINE_ACCESS_KEY', 'ARK_ACCESS_KEY_ID']
-export const SK_ENV_ALIASES = ['VOLC_SECRET_KEY', 'VOLC_SECRETKEY', 'VOLCENGINE_SECRET_KEY', 'ARK_ACCESS_KEY_SECRET']
+/** 常见环境变量配对（按优先级；同一对里两个变量都设置才采用，避免 AK/SK 跨来源混配）。 */
+export const CREDENTIAL_ENV_PAIRS = [
+  ['VOLC_ACCESS_KEY', 'VOLC_SECRET_KEY'],
+  ['VOLC_ACCESSKEY', 'VOLC_SECRETKEY'],
+  ['VOLC_ACCESS_KEY_ID', 'VOLC_SECRET_KEY'],
+  ['VOLCENGINE_ACCESS_KEY', 'VOLCENGINE_SECRET_KEY'],
+  ['VOLC_ACCESS_KEY', 'VOLC_SECRET_ACCESS_KEY'],
+]
+/** 兼容导出：由配对表推导的扁平别名列表（默认引用名 ARK_ACCESS_KEY_ID / ARK_ACCESS_KEY_SECRET 单独处理）。 */
+export const AK_ENV_ALIASES = [...new Set(CREDENTIAL_ENV_PAIRS.map(([id]) => id))]
+export const SK_ENV_ALIASES = [...new Set(CREDENTIAL_ENV_PAIRS.map(([, sk]) => sk))]
 
 /**
  * 判定 provider 是否火山路由，并给出其接入模式与 L1 标签。
@@ -38,17 +46,19 @@ export function classifyProvider(providerId, { mode, piProviders } = {}) {
 }
 
 /**
- * 从粘贴文本拆出 AK/SK。支持 `AK:SK`、`AK，SK`、`AK;SK`、`AK SK`、两行各一段。
+ * 从粘贴文本拆出 AK/SK。支持 `AK:SK`（按第一个冒号拆）、`AK，SK`、`AK;SK`、`AK SK`（空格）、两行各一段。
  * @param {string} text
  * @returns {{accessKeyId:string, secretKey:string}|null}
  */
 export function parsePastedCredentials(text) {
   const raw = String(text ?? '')
-  const candidates = raw.split(/[\r\n;；,，\t]+/).map(part => part.trim()).filter(Boolean)
-  // 单段 `AK:SK` 形态：按冒号再拆（只取拆出的段，不保留整段）。
+  let candidates = raw.split(/[\r\n;；,，\t ]+/).map(part => part.trim()).filter(Boolean)
+  // 单段 `AK:SK` 形态：按第一个冒号拆开（Secret 内不冒号分隔，避免多冒号文本被切碎）。
   if (candidates.length === 1 && candidates[0].includes(':')) {
-    candidates.push(...candidates[0].split(':').map(part => part.trim()).filter(Boolean))
-    candidates.shift()
+    const index = candidates[0].indexOf(':')
+    const id = candidates[0].slice(0, index).trim()
+    const sk = candidates[0].slice(index + 1).trim()
+    candidates = id && sk ? [id, sk] : []
   }
   if (candidates.length === 2 && candidates.every(part => part.length >= 8 && !/\s/.test(part))) {
     return { accessKeyId: candidates[0], secretKey: candidates[1] }

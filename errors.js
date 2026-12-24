@@ -27,26 +27,19 @@ export function balanceErrorViewOf(error) {
 }
 
 /**
- * 把上次成功快照包成 stale 视图：数据保留、时间标注、错误只作为说明行。
- * @param {object|null} previous 上次成功的数据
- * @param {Error} error 本次失败原因
- */
-export function wrapStale(previous, error) {
-  if (!previous) return null
-  return { ...previous, stale: true, staleFrom: new Date().toISOString(), error: { code: error?.code ?? 'UPSTREAM', message: error?.message ?? String(error) } }
-}
-
-/**
  * Plan 链路按套餐回填：本次失败的套餐若上次成功过，就用上次快照并标 stale；没成功过则保持错误项。
+ * 凭证失效（401/403）是确定性结论，不用旧快照掩盖（与 retainStaleBalance 对齐）。
  * @param {object[]} items 本次 buildPlanItems 的结果
- * @param {{items?:object[], fetchedAt?:string}|null|undefined} previousPlan 上次全部成功的 Plan 状态
+ * @param {Record<string, {item:object, fetchedAt:string}>|null|undefined} previousPlanByProduct 上次按套餐成功的条目表
  */
-export function withStaleItems(items, previousPlan) {
-  if (!Array.isArray(items) || !previousPlan) return items
+export function withStaleItems(items, previousPlanByProduct) {
+  if (!Array.isArray(items) || !previousPlanByProduct) return items
   return items.map(item => {
     if (!item?.error) return item
-    const prev = (previousPlan.items ?? []).find(candidate => candidate?.product === item.product && !candidate.error && Array.isArray(candidate.windows) && candidate.windows.length > 0)
-    return prev ? { ...prev, stale: true, staleFrom: previousPlan.fetchedAt ?? null } : item
+    if (item.error.code === 'CREDENTIAL') return item
+    const previous = previousPlanByProduct?.[item.product]?.item
+    const usable = previous && !previous.error && Array.isArray(previous.windows) && previous.windows.length > 0
+    return usable ? { ...previous, stale: true, staleFrom: previousPlanByProduct[item.product].fetchedAt ?? null } : item
   })
 }
 

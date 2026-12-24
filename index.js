@@ -1,13 +1,14 @@
 /** 火山方舟助手 — Host half。纯 JS 实现火山引擎 OpenAPI V4 签名，数据链路独立请求、独立容错；Client pill 负责渲染。 */
+import crypto from 'node:crypto'
 import { credentialRef } from '@deepseek-ai/dsh-credentials'
 import { launchEnvironmentOf } from '@deepseek-ai/dsh-launch-environment'
 import z from '@deepseek-ai/schemastery'
 import { signRequest } from './sign.js'
 import { parseResult, parseBalance } from './usage.js'
 import { paceOf } from './pace.js'
-import { UsageError, authishCode, balanceErrorViewOf, wrapStale, withStaleItems, retainStaleBalance } from './errors.js'
+import { UsageError, authishCode, balanceErrorViewOf, withStaleItems, retainStaleBalance } from './errors.js'
 import { defaultSnapshotFile, loadSnapshots, recordAndSave } from './snapshot-store.js'
-import { classifyProvider, maskAccount, AK_ENV_ALIASES, SK_ENV_ALIASES } from './credentials.js'
+import { classifyProvider, maskAccount, CREDENTIAL_ENV_PAIRS } from './credentials.js'
 
 export const name = 'ark-plan-usage'
 export const inject = ['webServer']
@@ -34,7 +35,17 @@ function truncate(text, limit = 300) {
   return value.length > limit ? `${value.slice(0, limit)}…` : value
 }
 
+/** openApiHost 只接受纯主机名：拒绝协议头、路径/查询/片段、@ 与空白字符。 */
+export function isValidApiHost(host) {
+  const value = String(host ?? '').trim()
+  return value.length > 0 && value.length <= 253
+    && /^[A-Za-z0-9.-]+$/.test(value)
+    && !/^[.-]|[.-]$/.test(value)
+    && !value.includes('..')
+}
+
 async function callOpenApi({ host, region, action, accessKeyId, secretKey, timeoutMs, service, version, bodyObj }) {
+  if (!isValidApiHost(host)) throw new UsageError('CONFIG', `openApiHost 配置不合法（${truncate(host)}）：只能是纯主机名，如 open.volcengineapi.com`)
   const body = JSON.stringify(bodyObj ?? {})
   const { xDate, contentSha, authorization, query } = signRequest({ accessKeyId, secretKey, region, host, action, now: new Date(), service, version, body })
   let response
@@ -116,39 +127,36 @@ export async function apply(ctx, config) {
     return null
   }
 
-  /** 从环境变量别名里读一组 AK/SK（launch 环境；不落日志）。 */
-  const envCredentials = launch => {
-    for (const idName of AK_ENV_ALIASES) {
+  /** 从环境变量别名对里读一组 AK/SK（launch 环境；同一对都设置才算，不落日志）。 */
+  const envPairCredentials = launch => {
+    for (const [idName, skName] of CREDENTIAL_ENV_PAIRS) {
       const id = launch.get(idName)?.value
       if (!id) continue
-      for (const skName of SK_ENV_ALIASES) {
-        const sk = launch.get(skName)?.value
-        if (sk) return { accessKeyId: id, secretKey: sk, source: 'env', envPair: `${idName}/${skName}` }
-      }
+      const sk = launch.get(skName)?.value
+      if (sk) return { accessKeyId: id, secretKey: sk, source: 'env', envPair: `${idName}/${skName}` }
     }
     return null
   }
 
-  /** 凭据发现：DSH 凭据域（含 launch 环境同名变量）→ 环境变量别名。 */
+  /**
+   * 凭据发现：同一来源优先成对匹配，避免「凭据库里的 AK + 环境变量里的 SK」这类静默混配：
+   * 1) DSH 凭据库成对读取；2) 默认环境变量名成对；3) 别名环境变量成对。任一来源缺一即跳过。
+   */
   const resolveCredentials = async cfg => {
     const launch = launchEnvironmentOf(ctx)
     const store = ctx.get('credentials')
-    /** 依次读 DSH 凭据存储、再读 launch 环境里的同名变量；两者都齐才返回。 */
-    const resolvePair = async (idName, skName) => {
-      const fromStore = async name => store ? (await store.resolve(credentialRef(name)))?.value : undefined
-      const id = (await fromStore(idName)) || launch.get(idName)?.value
-      if (!id) return null
-      const sk = (await fromStore(skName)) || launch.get(skName)?.value
-      return sk ? { accessKeyId: id, secretKey: sk } : null
-    }
-    const fromDefault = await resolvePair(cfg.accessKeyIdEnv, cfg.accessKeySecretEnv)
-    if (fromDefault) return { ...fromDefault, source: 'dsh' }
-    const fromEnv = envCredentials(launch)
-    if (fromEnv) return fromEnv
-    return null
+    const fromStore = async name => store ? (await store.resolve(credentialRef(name)))?.value : undefined
+    const storeId = await fromStore(cfg.accessKeyIdEnv)
+    const storeSk = await fromStore(cfg.accessKeySecretEnv)
+    if (storeId && storeSk) return { accessKeyId: storeId, secretKey: storeSk, source: 'dsh' }
+    const envId = launch.get(cfg.accessKeyIdEnv)?.value
+    const envSk = launch.get(cfg.accessKeySecretEnv)?.value
+    if (envId && envSk) return { accessKeyId: envId, secretKey: envSk, source: 'env', envPair: `${cfg.accessKeyIdEnv}/${cfg.accessKeySecretEnv}` }
+    return envPairCredentials(launch)
   }
 
-  const accountKeyOf = (accessKeyId) => accessKeyId
+  /** 账号短哈希：内存缓存与落盘快照键都用它，避免明文 AK 出现在磁盘文件里。 */
+  const accountKeyOf = accessKeyId => crypto.createHash('sha256').update(String(accessKeyId), 'utf8').digest('hex').slice(0, 16)
 
   const planCall = async (cfg, product, cred) => {
     const action = PRODUCT_ACTIONS[product]
@@ -192,6 +200,10 @@ export async function apply(ctx, config) {
   const buildPayload = async ({ refresh = false, provider = '' } = {}) => {
     const cfg = readConfig()
     const route = classifyProvider(provider, { mode: officialMode(), piProviders: piProviders() })
+    if (!route.volcengine) {
+      // 非火山路由：不读凭据、不发任何上游请求（前端对非火山路由也不渲染）。
+      return { ok: true, route: { provider, ...route }, items: [] }
+    }
     const cred = await resolveCredentials(cfg)
     const refs = { default: { accessKeyId: cfg.accessKeyIdEnv, accessKeySecret: cfg.accessKeySecretEnv } }
     if (!cred) {
@@ -207,22 +219,25 @@ export async function apply(ctx, config) {
     const account = { label: maskAccount(cred.accessKeyId), source: cred.source }
     const accountSig = [cred.accessKeyId, cfg.region, cfg.openApiHost, route.mode ?? 'any'].join('|')
 
-    // --- Plan 链路（60s 缓存；失败保留上次成功快照标灰） ---
+    // --- Plan 链路（成功结果才进缓存；失败项按套餐回填上次成功快照；凭证失效不掩盖） ---
     let planState
-    const planCacheKey = accountKey
+    const planCacheKey = `${accountKey}|${route.mode ?? 'any'}`
     const planCached = planCache.get(planCacheKey)
     if (!refresh && planCached && planCached.signature === accountSig && Date.now() - planCached.at < Math.max(10, cfg.cacheSeconds) * 1000) {
       planState = planCached.payload
     } else {
-      try {
-        let items = await buildPlanItems(cfg, cred, route)
-        const fetchedAt = new Date().toISOString()
-        const allFresh = items.every(item => !item.error) // 回填 stale 之前判定：上次快照不算这次成功
-        items = withStaleItems(items, lastGood.get(accountKey)?.plan)
-        planState = { items, fetchedAt }
+      let items = await buildPlanItems(cfg, cred, route)
+      const fetchedAt = new Date().toISOString()
+      const allFresh = items.every(item => !item.error) // 回填 stale 之前判定：本次上游无错误才算成功
+      items = withStaleItems(items, lastGood.get(accountKey)?.plan)
+      planState = { items, fetchedAt }
+      if (allFresh) {
         planCache.set(planCacheKey, { signature: accountSig, at: Date.now(), payload: planState })
-        if (allFresh) lastGood.set(accountKey, { ...lastGood.get(accountKey), plan: planState, at: Date.now() })
-        // 落盘配速快照（只用本次真实结果，回填的 stale 快照不重复采样）
+        // lastGood 按套餐合并保留：切到另一条路由查询别的套餐时，不清掉本套餐的容错快照。
+        const planByProduct = { ...lastGood.get(accountKey)?.plan }
+        for (const item of items) planByProduct[item.product] = { item, fetchedAt }
+        lastGood.set(accountKey, { ...lastGood.get(accountKey), plan: planByProduct, at: Date.now() })
+        // 落盘配速快照（键带账号短哈希：不同 AK 的历史互不混算；只用本次真实结果，回填的 stale 快照不重复采样）
         snapshotStore = loadSnapshots(snapshotFile())
         const now = Date.now()
         const entries = []
@@ -230,33 +245,25 @@ export async function apply(ctx, config) {
           if (item.error || item.stale || !Array.isArray(item.windows)) continue
           for (const window of item.windows) {
             if (window.used == null) continue
-            entries.push([`${item.product}:${window.label}`, window.used, window.total ?? null])
+            entries.push([`${accountKey}:${item.product}:${window.label}`, window.used, window.total ?? null])
           }
         }
         if (entries.length) snapshotStore = recordAndSave(snapshotFile(), snapshotStore, entries, now)
-      } catch (error) {
-        const previous = lastGood.get(accountKey)?.plan
-        const wrapped = wrapStale(previous, error)
-        if (wrapped) {
-          const staleFrom = previous?.fetchedAt ?? wrapped.staleFrom
-          planState = { ...wrapped, staleFrom, items: (wrapped.items ?? []).map(item => ({ ...item, stale: true, staleFrom })) }
-        } else {
-          planState = { items: [], error: { code: error?.code ?? 'UPSTREAM', message: error?.message ?? String(error) } }
-        }
       }
     }
 
     // --- 余额链路（独立容错；403 缺权限降级灰字；超时保留快照） ---
     let balance
     if (cfg.includeBalance) {
+      const balanceSig = [cred.accessKeyId, cfg.region, cfg.openApiHost].join('|') // 余额与当前模型路由无关
       const balanceCached = balanceCache.get(accountKey)
-      if (!refresh && balanceCached && balanceCached.signature === accountSig && Date.now() - balanceCached.at < Math.max(10, cfg.cacheSeconds) * 1000) {
+      if (!refresh && balanceCached && balanceCached.signature === balanceSig && Date.now() - balanceCached.at < Math.max(10, cfg.cacheSeconds) * 1000) {
         balance = balanceCached.payload
       } else {
         try {
           balance = await balanceCall(cfg, cred)
           const stamp = { ...balance, fetchedAt: new Date().toISOString() }
-          balanceCache.set(accountKey, { signature: accountSig, at: Date.now(), payload: stamp })
+          balanceCache.set(accountKey, { signature: balanceSig, at: Date.now(), payload: stamp })
           lastGood.set(accountKey, { ...lastGood.get(accountKey), balance: stamp, at: Date.now() })
         } catch (error) {
           const view = balanceErrorViewOf(error)
@@ -269,7 +276,7 @@ export async function apply(ctx, config) {
     const items = (planState?.items ?? []).map(item => {
       if (item.error || !Array.isArray(item.windows)) return item
       const windows = item.windows.map(window => {
-        const history = snapshotStore.samples?.[`${item.product}:${window.label}`] ?? []
+        const history = snapshotStore.samples?.[`${accountKey}:${item.product}:${window.label}`] ?? []
         return { ...window, pace: paceOf(window, history, Date.now()) }
       })
       return { ...item, windows }
@@ -315,6 +322,7 @@ export async function apply(ctx, config) {
       kind: 'exact',
       path: '/api/ark-plan-usage',
       resource: async request => {
+        if (request?.method && request.method !== 'GET') return json({ ok: false, code: 'METHOD_NOT_ALLOWED', message: '仅支持 GET' }, 405)
         let url
         try { url = new URL(request.url) } catch { url = null }
         const refresh = url?.searchParams?.get('refresh') === '1'
@@ -335,7 +343,8 @@ export async function apply(ctx, config) {
     disposers.push(child.webServer.register({
       kind: 'exact',
       path: '/api/ark-plan-usage/test',
-      resource: async () => {
+      resource: async request => {
+        if (request?.method && request.method !== 'GET') return json({ ok: false, code: 'METHOD_NOT_ALLOWED', message: '仅支持 GET' }, 405)
         try { return json(await runTest()) }
         catch (error) { return json({ ok: false, message: error?.message ?? String(error) }) }
       },

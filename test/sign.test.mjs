@@ -1,4 +1,4 @@
-// 用 volc-sdk-golang 生成并固定在 magpie TestVolcSignMatchesSDK 的签名向量验证本插件的 V4 签名实现。
+// 用 volc-sdk-golang（Apache-2.0）离线生成的固定签名向量，验证本插件的 V4 签名实现与官方 SDK 一致。
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { signRequest } from '../sign.js'

@@ -1,7 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { classifyProvider, parsePastedCredentials, maskAccount } from '../credentials.js'
-import { balanceErrorViewOf, wrapStale, withStaleItems, retainStaleBalance, UsageError } from '../errors.js'
+import { classifyProvider, parsePastedCredentials, maskAccount, CREDENTIAL_ENV_PAIRS, AK_ENV_ALIASES, SK_ENV_ALIASES } from '../credentials.js'
+import { balanceErrorViewOf, withStaleItems, retainStaleBalance, UsageError } from '../errors.js'
 
 test('路由识别：官方插件按 accessMode 给标签；llm-pi-ai 按 baseURL 判定', () => {
   assert.deepEqual(classifyProvider('volcengine', { mode: 'agent-plan' }), { volcengine: true, mode: 'agent-plan', tag: 'Agent Plan' })
@@ -30,15 +30,27 @@ test('路由识别：官方插件按 accessMode 给标签；llm-pi-ai 按 baseUR
   assert.deepEqual(classifyProvider('', {}), { volcengine: true, mode: null, tag: null })
 })
 
-test('粘贴拆分：AK:SK、分号/逗号/制表符/两行均支持；AK 形态校验（AKLT 开头）', () => {
+test('粘贴拆分：AK:SK（首个冒号）、分号/逗号/制表符/空格/两行均支持；两段各 ≥8 字符', () => {
   assert.deepEqual(parsePastedCredentials('AKLTabcdef12345678:c2VjcmV0LWV4YW1wbGU='), { accessKeyId: 'AKLTabcdef12345678', secretKey: 'c2VjcmV0LWV4YW1wbGU=' })
+  assert.deepEqual(parsePastedCredentials('AKLTabcdef12345678:c2VjcmV0:LWV4YW1wbGU='), { accessKeyId: 'AKLTabcdef12345678', secretKey: 'c2VjcmV0:LWV4YW1wbGU=' })
   assert.deepEqual(parsePastedCredentials('AKLTabcdef12345678，c2VjcmV0LWV4YW1wbGU='), { accessKeyId: 'AKLTabcdef12345678', secretKey: 'c2VjcmV0LWV4YW1wbGU=' })
   assert.deepEqual(parsePastedCredentials('AKLTabcdef12345678; c2VjcmV0LWV4YW1wbGU='), { accessKeyId: 'AKLTabcdef12345678', secretKey: 'c2VjcmV0LWV4YW1wbGU=' })
   assert.deepEqual(parsePastedCredentials('AKLTabcdef12345678\tc2VjcmV0LWV4YW1wbGU='), { accessKeyId: 'AKLTabcdef12345678', secretKey: 'c2VjcmV0LWV4YW1wbGU=' })
+  assert.deepEqual(parsePastedCredentials('AKLTabcdef12345678 c2VjcmV0LWV4YW1wbGU='), { accessKeyId: 'AKLTabcdef12345678', secretKey: 'c2VjcmV0LWV4YW1wbGU=' })
   assert.deepEqual(parsePastedCredentials('AKLTabcdef12345678\nc2VjcmV0LWV4YW1wbGU='), { accessKeyId: 'AKLTabcdef12345678', secretKey: 'c2VjcmV0LWV4YW1wbGU=' })
   assert.deepEqual(parsePastedCredentials('control-console-ak\ncontrol-console-sk'), { accessKeyId: 'control-console-ak', secretKey: 'control-console-sk' })
   assert.equal(parsePastedCredentials('只有一段'), null)
   assert.equal(parsePastedCredentials(''), null)
+})
+
+test('环境变量配对表：AK/SK 扁平别名由配对推导，含 VOLC_SECRET_ACCESS_KEY，且不含默认引用名', () => {
+  assert.ok(CREDENTIAL_ENV_PAIRS.length >= 4)
+  for (const [id, sk] of CREDENTIAL_ENV_PAIRS) {
+    assert.match(id, /^VOLC/)
+    assert.match(sk, /^VOLC/)
+  }
+  assert.ok(SK_ENV_ALIASES.includes('VOLC_SECRET_ACCESS_KEY'))
+  assert.ok(!AK_ENV_ALIASES.includes('ARK_ACCESS_KEY_ID'), '默认引用名走独立的默认环境变量名配对，不在别名表里')
 })
 
 test('账号脱敏：备注优先，否则 AK 前后 4 位', () => {
@@ -57,30 +69,28 @@ test('403 独立降级：缺 BillingReadOnlyAccess 是灰字提示，不污染�
   assert.equal(upstream.error.code, 'TIMEOUT')
 })
 
-test('超时/失败保留上次成功快照并标注时间；无快照则返回 null', () => {
-  const previous = { availableBalance: '64.20', currency: 'CNY', error: null }
-  const wrapped = wrapStale(previous, new UsageError('TIMEOUT', '超时'))
-  assert.equal(wrapped.availableBalance, '64.20')
-  assert.equal(wrapped.stale, true)
-  assert.ok(typeof wrapped.staleFrom === 'string')
-  assert.equal(wrapped.error.code, 'TIMEOUT')
-  assert.equal(wrapStale(null, new UsageError('TIMEOUT', '超时')), null)
-})
-
-test('Plan 超时：按套餐回填上次快照并标 stale；没有快照的套餐保留错误项', () => {
+test('Plan 失败：按套餐回填上次成功快照并标 stale；其它套餐不受影响；凭证失效不回填', () => {
   const previousPlan = {
-    fetchedAt: '2026-12-18T03:00:00.000Z',
-    items: [{ product: 'agent-plan', label: 'Agent Plan', windows: [{ label: '5h', used: 1, total: 10 }], subscribed: true }],
+    'agent-plan': {
+      fetchedAt: '2026-12-18T03:00:00.000Z',
+      item: { product: 'agent-plan', label: 'Agent Plan', windows: [{ label: '5h', used: 1, total: 10 }], subscribed: true },
+    },
   }
   const fresh = { product: 'coding-plan', label: 'Coding Plan', windows: [], error: { code: 'TIMEOUT', message: '超时' } }
   const failed = { product: 'agent-plan', label: 'Agent Plan', windows: [], error: { code: 'TIMEOUT', message: '超时' } }
   const merged = withStaleItems([failed, fresh], previousPlan)
   assert.equal(merged[0].stale, true)
-  assert.equal(merged[0].staleFrom, previousPlan.fetchedAt)
+  assert.equal(merged[0].staleFrom, previousPlan['agent-plan'].fetchedAt)
   assert.equal(merged[0].error, undefined)
   assert.equal(merged[0].windows[0].label, '5h')
   assert.equal(merged[1].error.code, 'TIMEOUT')
   assert.equal(withStaleItems([failed], null)[0].error.code, 'TIMEOUT')
+  const credentialFailed = { product: 'agent-plan', label: 'Agent Plan', windows: [], error: { code: 'CREDENTIAL', message: 'InvalidAccessKey: bad key' } }
+  const kept = withStaleItems([credentialFailed], previousPlan)[0]
+  assert.equal(kept.error.code, 'CREDENTIAL')
+  assert.equal(kept.stale, undefined)
+  assert.equal(kept.staleFrom, undefined)
+  assert.deepEqual(kept.windows, [])
 })
 
 test('余额超时：保留上次余额并标 stale；403/401 确定性结论不拿旧值掩盖', () => {

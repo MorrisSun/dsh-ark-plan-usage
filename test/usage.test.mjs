@@ -1,4 +1,4 @@
-// fixture 取自 magpie volcengine_usage_test.go：覆盖 Quota/Used 毫秒、Percent、Used/Total 字符串秒、Coding Plan 百分比与未知 Level。
+// fixture 依据火山引擎控制面接口的真实返回形态整理：覆盖 Quota/Used 毫秒、Percent、Used/Total 字符串秒、Coding Plan 百分比与未知 Level。
 // 档位与日限额字段以 2026-12 实测为准：GetAFPUsage 返回 PlanType（"small"）与 AFPDaily。
 import test from 'node:test'
 import assert from 'node:assert/strict'

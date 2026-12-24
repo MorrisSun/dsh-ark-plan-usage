@@ -1,0 +1,339 @@
+/**
+ * index.js 集成级单元测试：mock fetch + mock ctx（零外部依赖，经 test/helpers/host-module-stub-loader.mjs 替换宿主包）。
+ * 覆盖：非火山短路、401/403 不被旧快照掩盖、失败不进成功缓存、多路由/多账号隔离、方法与主机名校验。
+ */
+import test from 'node:test'
+import assert from 'node:assert/strict'
+import crypto from 'node:crypto'
+import fs from 'node:fs'
+import os from 'node:os'
+import path from 'node:path'
+import { register } from 'node:module'
+
+register('./helpers/host-module-stub-loader.mjs', import.meta.url)
+const { apply, isValidApiHost } = await import('../index.js')
+
+const NOW = Date.now()
+
+/** GetAFPUsage / GetCodingPlanUsage / QueryBalanceAcct 的成功 Result。 */
+const AFP_RESULT = {
+  PlanType: 'small',
+  AFPFiveHour: { Quota: 2000, Used: 100, ResetTime: NOW + 2 * 3600 * 1000, SubscribeTime: NOW - 3600 * 1000 },
+  AFPWeekly: { Quota: 7000, Used: 700, ResetTime: NOW + 3 * 24 * 3600 * 1000 },
+  AFPMonthly: { Quota: 20000, Used: 2000, ResetTime: NOW + 20 * 24 * 3600 * 1000 },
+}
+const CODING_RESULT = {
+  PlanType: 'pro',
+  QuotaUsage: [
+    { Level: 'session', Percent: 30, ResetTimestamp: Math.floor((NOW + 2 * 3600 * 1000) / 1000) },
+    { Level: 'weekly', Percent: 20, ResetTimestamp: Math.floor((NOW + 3 * 24 * 3600 * 1000) / 1000) },
+    { Level: 'monthly', Percent: 10, ResetTimestamp: Math.floor((NOW + 20 * 24 * 3600 * 1000) / 1000) },
+  ],
+}
+const BALANCE_RESULT = { AvailableBalance: '64.20', CashBalance: '80.00', Currency: 'CNY' }
+
+function okBody(result) { return JSON.stringify({ Result: result }) }
+function errorBody(code, message, status) { return JSON.stringify({ ResponseMetadata: { Error: { Code: code, Message: message } } }) }
+
+/** 可编程的 fetch 桩：按 Action 分流，可切换成功/失败/抛错模式。 */
+function createFetchMock() {
+  const calls = []
+  const mock = {
+    calls,
+    /** 'ok' | {status, code, message} | 'throw' */
+    mode: 'ok',
+    async fetch(url) {
+      calls.push(String(url))
+      const action = new URL(String(url)).searchParams.get('Action')
+      if (mock.mode === 'throw') throw new Error('network down')
+      if (mock.mode === 'ok') {
+        const result = action === 'GetAFPUsage' ? AFP_RESULT : action === 'GetCodingPlanUsage' ? CODING_RESULT : BALANCE_RESULT
+        return { ok: true, status: 200, text: async () => okBody(result) }
+      }
+      return { ok: false, status: mock.mode.status, text: async () => errorBody(mock.mode.code ?? 'Error', mock.mode.message ?? 'boom') }
+    },
+  }
+  return mock
+}
+
+/** 构造 mock ctx + config；snapshotFile 指向临时目录，绝不触碰真实 ~/.dsh。 */
+function createHarness({ officialAccessMode = null, piProviders = null, env = {}, credentialStore = null } = {}) {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'arku-host-test-'))
+  const routes = []
+  const ctx = {
+    __env: env,
+    config: { resolveConfigByPackage: name => {
+      if (name === 'dsh-volcengine-plugin') return officialAccessMode ? { accessMode: officialAccessMode } : null
+      if (piProviders && (name === '@deepseek-ai/dsh-llm-pi-ai' || name === 'llm-pi-ai')) return { providers: piProviders }
+      return null
+    } },
+    get(name) { return name === 'credentials' ? credentialStore : undefined },
+    logger: { info: () => {} },
+    effect() {},
+    inject(deps, fn) { fn({ effect: () => {}, webServer: { register: def => routes.push(def) } }) },
+  }
+  const config = {
+    accessKeyIdEnv: 'ARK_ACCESS_KEY_ID',
+    accessKeySecretEnv: 'ARK_ACCESS_KEY_SECRET',
+    region: 'cn-beijing',
+    openApiHost: 'open.volcengineapi.com',
+    products: ['agent-plan', 'coding-plan'],
+    includeBalance: true,
+    cacheSeconds: 60,
+    requestTimeoutMs: 15000,
+    snapshotFile: path.join(dir, 'snapshots.json'),
+  }
+  return { dir, routes, ctx, config }
+}
+
+async function applyOnce(harness) {
+  await apply(harness.ctx, harness.config)
+  const resource = path => harness.routes.find(def => def.path === path)?.resource
+  return { resource }
+}
+
+async function getPayload(harness, resource, { provider = 'volcengine', refresh = false } = {}) {
+  const params = new URLSearchParams({ provider })
+  if (refresh) params.set('refresh', '1')
+  const response = await resource('/api/ark-plan-usage')({ method: 'GET', url: `http://127.0.0.1/api/ark-plan-usage?${params}`, headers: {} })
+  return { response, payload: await response.json() }
+}
+
+test('isValidApiHost：接受纯主机名，拒绝协议头/路径/查询/片段/@/空白/边界点', () => {
+  for (const good of ['open.volcengineapi.com', 'localhost', '127.0.0.1', 'ARK-Host.Example:'.slice(0, -1)]) {
+    assert.equal(isValidApiHost(good), true, good)
+  }
+  for (const bad of ['', '  ', 'https://evil.example', 'evil.example/x', 'x?y', 'x#y', 'x@y', 'x y', '.x', 'x.', 'x..y']) {
+    assert.equal(isValidApiHost(bad), false, bad)
+  }
+})
+
+test('非 GET 请求返回 405', async () => {
+  const harness = createHarness()
+  const { resource } = await applyOnce(harness)
+  for (const route of ['/api/ark-plan-usage', '/api/ark-plan-usage/test']) {
+    const response = await resource(route)({ method: 'POST', url: `http://127.0.0.1${route}`, headers: {} })
+    assert.equal(response.status, 405)
+    const body = await response.json()
+    assert.equal(body.code, 'METHOD_NOT_ALLOWED')
+  }
+})
+
+test('非火山路由短路：不读凭据、不发任何上游请求', async () => {
+  const mock = createFetchMock()
+  const originalFetch = globalThis.fetch
+  globalThis.fetch = mock.fetch
+  try {
+    const harness = createHarness()
+    const { resource } = await applyOnce(harness)
+    const { payload } = await getPayload(harness, resource, { provider: 'deepseek-account' })
+    assert.equal(payload.ok, true)
+    assert.equal(payload.route.volcengine, false)
+    assert.deepEqual(payload.items, [])
+    assert.equal(payload.balance, undefined)
+    assert.equal(payload.account, undefined)
+    assert.equal(mock.calls.length, 0)
+  } finally {
+    globalThis.fetch = originalFetch
+  }
+})
+
+test('Plan 401：凭证失效保留错误项，不被旧快照掩盖；失败的 refresh 不覆盖成功缓存', async () => {
+  const mock = createFetchMock()
+  const originalFetch = globalThis.fetch
+  globalThis.fetch = mock.fetch
+  try {
+    const harness = createHarness({ env: { ARK_ACCESS_KEY_ID: 'AKLTaaaaaaaa1234', ARK_ACCESS_KEY_SECRET: 'sk-1' } })
+    const { resource } = await applyOnce(harness)
+
+    // 1) 首次成功：建立 lastGood 与缓存
+    const first = await getPayload(harness, resource, { refresh: true })
+    assert.equal(first.payload.items[0].error, undefined)
+    assert.equal(first.payload.items[0].windows.length, 3)
+    const callsAfterFirst = mock.calls.length
+
+    // 2) 缓存命中：TTL 内不再发请求
+    await getPayload(harness, resource)
+    assert.equal(mock.calls.length, callsAfterFirst)
+
+    // 3) refresh + 401：错误项保留，不用旧快照掩盖
+    mock.mode = { status: 401, code: 'InvalidAccessKey', message: 'bad key' }
+    const failed = await getPayload(harness, resource, { refresh: true })
+    const failedItem = failed.payload.items[0]
+    assert.equal(failedItem.error.code, 'CREDENTIAL')
+    assert.equal(failedItem.stale, undefined)
+    assert.deepEqual(failedItem.windows, [])
+    assert.ok(mock.calls.length > callsAfterFirst)
+
+    // 4) 失败的 refresh 不覆盖成功缓存：TTL 内非 refresh 请求仍命中上次成功结果（标准 TTL 语义）
+    const callsBeforeRetry = mock.calls.length
+    const served = await getPayload(harness, resource)
+    assert.equal(mock.calls.length, callsBeforeRetry)
+    assert.equal(served.payload.items[0].error, undefined)
+    assert.equal(served.payload.items[0].windows.length, 3)
+  } finally {
+    globalThis.fetch = originalFetch
+  }
+})
+
+test('Plan 失败结果不写成功缓存：TTL 内不带 refresh 仍会重新请求', async () => {
+  const mock = createFetchMock()
+  const originalFetch = globalThis.fetch
+  globalThis.fetch = mock.fetch
+  try {
+    mock.mode = { status: 503, code: 'QuotaExceeded-Throttle', message: 'throttled' }
+    const harness = createHarness({ env: { ARK_ACCESS_KEY_ID: 'AKLTaaaaaaaa1234', ARK_ACCESS_KEY_SECRET: 'sk-1' } })
+    const { resource } = await applyOnce(harness)
+
+    const first = await getPayload(harness, resource, { refresh: true })
+    assert.equal(first.payload.items[0].error.code, 'UPSTREAM')
+    const callsAfterFailure = mock.calls.length
+
+    const second = await getPayload(harness, resource)
+    assert.ok(mock.calls.length > callsAfterFailure)
+    assert.equal(second.payload.items[0].error.code, 'UPSTREAM')
+  } finally {
+    globalThis.fetch = originalFetch
+  }
+})
+
+test('多路由切换：planCache 分桶不互相击穿；lastGood 按套餐合并，跨套餐失败不回填', async () => {
+  const mock = createFetchMock()
+  const originalFetch = globalThis.fetch
+  globalThis.fetch = mock.fetch
+  try {
+    const harness = createHarness({
+      officialAccessMode: 'agent-plan',
+      piProviders: { 'arkcli-coding': { baseURL: 'https://ark.cn-beijing.volces.com/api/coding/v3' } },
+      env: { ARK_ACCESS_KEY_ID: 'AKLTaaaaaaaa1234', ARK_ACCESS_KEY_SECRET: 'sk-1' },
+    })
+    const { resource } = await applyOnce(harness)
+
+    const agent = await getPayload(harness, resource, { provider: 'volcengine', refresh: true })
+    assert.equal(agent.payload.route.mode, 'agent-plan')
+    assert.equal(agent.payload.items.length, 1)
+    assert.equal(agent.payload.items[0].product, 'agent-plan')
+    const callsAfterAgent = mock.calls.length
+
+    // 切到 coding 路由：不同 planCache 桶 → 重新请求；coding 首次失败，agent 的 lastGood 不跨套餐回填
+    mock.mode = 'throw'
+    const codingFailed = await getPayload(harness, resource, { provider: 'arkcli-coding', refresh: true })
+    assert.equal(codingFailed.payload.route.mode, 'coding-plan')
+    assert.equal(codingFailed.payload.items[0].product, 'coding-plan')
+    assert.ok(mock.calls.length > callsAfterAgent)
+    assert.equal(codingFailed.payload.items[0].error.code, 'NETWORK')
+    assert.equal(codingFailed.payload.items[0].stale, undefined)
+    const callsAfterCodingFail = mock.calls.length
+
+    // 回到 agent 路由：TTL 内命中自己的缓存桶
+    await getPayload(harness, resource, { provider: 'volcengine' })
+    assert.equal(mock.calls.length, callsAfterCodingFail)
+
+    // coding 恢复成功 → lastGood 记入 coding 套餐；再失败时同套餐回填生效
+    mock.mode = 'ok'
+    const codingOk = await getPayload(harness, resource, { provider: 'arkcli-coding', refresh: true })
+    assert.equal(codingOk.payload.items[0].error, undefined)
+    mock.mode = 'throw'
+    const codingStale = await getPayload(harness, resource, { provider: 'arkcli-coding', refresh: true })
+    assert.equal(codingStale.payload.items[0].stale, true)
+    assert.ok(Array.isArray(codingStale.payload.items[0].windows) && codingStale.payload.items[0].windows.length > 0)
+  } finally {
+    globalThis.fetch = originalFetch
+  }
+})
+
+test('不同 AK 的配速快照键按账号短哈希隔离，且不落明文 AK', async () => {
+  const mock = createFetchMock()
+  const originalFetch = globalThis.fetch
+  globalThis.fetch = mock.fetch
+  try {
+    const harness = createHarness({ env: { ARK_ACCESS_KEY_ID: 'AKLTaaaaaaaa1234', ARK_ACCESS_KEY_SECRET: 'sk-1' } })
+    const { resource } = await applyOnce(harness)
+    await getPayload(harness, resource, { refresh: true })
+    const firstContent = fs.readFileSync(harness.config.snapshotFile, 'utf8')
+    const firstStore = JSON.parse(firstContent)
+    const firstKeys = Object.keys(firstStore.samples)
+    assert.ok(firstKeys.length >= 3)
+    const hashOf = value => crypto.createHash('sha256').update(value, 'utf8').digest('hex').slice(0, 16)
+    const firstHash = hashOf('AKLTaaaaaaaa1234')
+    for (const key of firstKeys) assert.ok(key.startsWith(`${firstHash}:`), key)
+
+    // 换一个 AK：新键前缀不同，历史不混算
+    harness.ctx.__env.ARK_ACCESS_KEY_ID = 'AKLTbbbbbbbb5678'
+    const second = await getPayload(harness, resource, { refresh: true })
+    assert.equal(second.payload.items[0].windows.length, 3)
+    const secondStore = JSON.parse(fs.readFileSync(harness.config.snapshotFile, 'utf8'))
+    const secondHash = hashOf('AKLTbbbbbbbb5678')
+    assert.notEqual(firstHash, secondHash)
+    const newKeys = Object.keys(secondStore.samples).filter(key => key.startsWith(`${secondHash}:`))
+    assert.ok(newKeys.length >= 3)
+    assert.ok(!firstContent.includes('AKLTaaaaaaaa') && !firstContent.includes('AKLTbbbbbbbb'))
+    assert.ok(!fs.readFileSync(harness.config.snapshotFile, 'utf8').includes('AKLTaaaaaaaa'))
+  } finally {
+    globalThis.fetch = originalFetch
+  }
+})
+
+test('凭据成对匹配：凭据库与环境变量不跨来源混配；别名对成对生效', async () => {
+  const mock = createFetchMock()
+  const originalFetch = globalThis.fetch
+  globalThis.fetch = mock.fetch
+  try {
+    // 场景 1：凭据库只有 AK，环境变量两个都齐 → 不混配，落到默认环境变量名成对（账号掩码来自环境变量 AK）
+    const storeAkOnly = { resolve: async ref => ref?.ref === 'ARK_ACCESS_KEY_ID' ? { value: 'AKLTstorezzzz99' } : undefined }
+    const harness = createHarness({
+      env: { ARK_ACCESS_KEY_ID: 'AKLTenv00000001', ARK_ACCESS_KEY_SECRET: 'sk-env' },
+      credentialStore: storeAkOnly,
+    })
+    const { resource } = await applyOnce(harness)
+    const { payload } = await getPayload(harness, resource, { refresh: true })
+    assert.equal(payload.account.label, 'AKLT…0001')
+    assert.equal(payload.account.source, 'env')
+
+    // 场景 2：凭据库成对 → 优先于环境变量
+    const storePair = { resolve: async ref => ref?.ref === 'ARK_ACCESS_KEY_ID' ? { value: 'AKLTstorezzzz99' } : ref?.ref === 'ARK_ACCESS_KEY_SECRET' ? { value: 'sk-store' } : undefined }
+    const harnessPair = createHarness({
+      env: { ARK_ACCESS_KEY_ID: 'AKLTenv00000001', ARK_ACCESS_KEY_SECRET: 'sk-env' },
+      credentialStore: storePair,
+    })
+    const { resource: resourcePair } = await applyOnce(harnessPair)
+    const pairPayload = await getPayload(harnessPair, resourcePair, { refresh: true })
+    assert.equal(pairPayload.payload.account.source, 'dsh')
+    assert.equal(pairPayload.payload.account.label, 'AKLT…zz99')
+
+    // 场景 3：默认名不成对、别名对成对 → 用别名对
+    const harnessAlias = createHarness({ env: { VOLC_ACCESS_KEY: 'AKLTvolcpair01', VOLC_SECRET_KEY: 'sk-volc' } })
+    const { resource: resourceAlias } = await applyOnce(harnessAlias)
+    const aliasPayload = await getPayload(harnessAlias, resourceAlias, { refresh: true })
+    assert.equal(aliasPayload.payload.account.label, 'AKLT…ir01')
+    assert.equal(aliasPayload.payload.account.source, 'env')
+
+    // 场景 4：什么都不齐 → MISSING_CREDENTIALS
+    const callsBeforeMissing = mock.calls.length
+    const harnessMissing = createHarness({ env: { ARK_ACCESS_KEY_ID: 'AKLTonlyak00001' } })
+    const { resource: resourceMissing } = await applyOnce(harnessMissing)
+    const missingPayload = await getPayload(harnessMissing, resourceMissing, { refresh: true })
+    assert.equal(missingPayload.payload.code, 'MISSING_CREDENTIALS')
+    assert.equal(mock.calls.length, callsBeforeMissing)
+  } finally {
+    globalThis.fetch = originalFetch
+  }
+})
+
+test('非法 openApiHost：请求被拒绝且不发出任何上游请求', async () => {
+  const mock = createFetchMock()
+  const originalFetch = globalThis.fetch
+  globalThis.fetch = mock.fetch
+  try {
+    const harness = createHarness({ env: { ARK_ACCESS_KEY_ID: 'AKLTaaaaaaaa1234', ARK_ACCESS_KEY_SECRET: 'sk-1' } })
+    harness.config.openApiHost = 'https://evil.example'
+    const { resource } = await applyOnce(harness)
+    const { payload } = await getPayload(harness, resource, { refresh: true })
+    assert.equal(payload.items[0].error.code, 'CONFIG')
+    assert.match(payload.items[0].error.message, /openApiHost/)
+    assert.equal(payload.balance.error.code, 'CONFIG')
+    assert.equal(mock.calls.length, 0)
+  } finally {
+    globalThis.fetch = originalFetch
+  }
+})

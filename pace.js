@@ -53,8 +53,14 @@ export function paceOf(window, history, now) {
   let basis = null
   const historyList = Array.isArray(history) ? history.filter(sample => sample && Number.isFinite(sample.at) && Number.isFinite(sample.used) && sample.at <= now) : []
   const last = historyList[historyList.length - 1]
-  const prev = historyList[historyList.length - 2]
-  const hasWindowDelta = last && prev && last.at > prev.at && last.at - prev.at >= SAMPLE_MIN_SPAN_MS
+  // 从最新点向前找最近一个跨度 >= SAMPLE_MIN_SPAN_MS 的采样：5 分钟内连续手动刷新不会误退回平均配速。
+  let prev = null
+  if (last) {
+    for (let index = historyList.length - 2; index >= 0; index--) {
+      if (last.at - historyList[index].at >= SAMPLE_MIN_SPAN_MS) { prev = historyList[index]; break }
+    }
+  }
+  const hasWindowDelta = Boolean(last && prev)
   if (used != null && hasWindowDelta) {
     const perMs = (last.used - prev.used) / (last.at - prev.at)
     if (Number.isFinite(perMs) && perMs > 0) { ratePerHour = perMs * 3600 * 1000; basis = 'window-delta' }
