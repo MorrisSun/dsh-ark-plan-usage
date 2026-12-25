@@ -117,3 +117,38 @@ test('配置一致性：cordis.patch.yml 的 config 键集合与 index.js Config
   assert.deepEqual([...patchKeys].sort(), expected, 'cordis.patch.yml 的 config 键应与 Config 声明同步')
   for (const key of patchKeys) assert.ok(declared.includes(key), `patch 含未声明键 ${key}`)
 })
+
+test('发版自动化与社区模板：release.yml 仅 tag 触发、最小权限、使用内置 gh release；贡献规范 / 需求模板存在且不进发包', () => {
+  const wf = read('.github/workflows/release.yml')
+  assert.match(wf, /push:\s*\n\s*tags:\s*\['v\*'\]/)
+  assert.match(wf, /permissions:\s*\n\s*contents:\s*write/)
+  assert.match(wf, /actions\/checkout@v4/)
+  assert.match(wf, /actions\/setup-node@v4[\s\S]*?node-version:\s*24/)
+  assert.match(wf, /GITHUB_REF_NAME/)
+  assert.match(wf, /require\('\.\/package\.json'\)\.version/)
+  assert.match(wf, /node --test/)
+  assert.match(wf, /npm pack/)
+  assert.match(wf, /gh release create/)
+  assert.match(wf, /gh release upload/)
+  assert.match(wf, /--clobber/)
+  assert.match(wf, /GH_TOKEN:\s*\$\{\{\s*github\.token\s*\}\}/)
+  // 仅使用官方 checkout / setup-node，发版走 runner 内置 gh CLI，不引入第三方 release Action
+  const uses = [...wf.matchAll(/uses:\s*(\S+)/g)].map(match => match[1])
+  assert.deepEqual(uses.sort(), ['actions/checkout@v4', 'actions/setup-node@v4'])
+  // 贡献规范：四条红线 + 本地检查 + 发版清单（中英双语）
+  const contrib = read('CONTRIBUTING.md')
+  for (const needle of ['零第三方运行时依赖', '纯 ESM', '严格只读', 'node --test', '发版检查清单', 'Zero third-party runtime dependencies', 'Release checklist']) {
+    assert.ok(contrib.includes(needle), `CONTRIBUTING 缺少 ${needle}`)
+  }
+  // 需求模板：场景 + 只读 / 轻量原则
+  const feature = read('.github/ISSUE_TEMPLATE/feature_request.md')
+  assert.match(feature, /name: Feature request/)
+  assert.match(feature, /使用场景/)
+  assert.match(feature, /只读与轻量原则/)
+  assert.match(feature, /零第三方运行时依赖/)
+  // 发包不包含社区文件（保持精简）
+  for (const file of pkg.files) {
+    assert.ok(!file.startsWith('.github') && !file.includes('CONTRIBUTING'), `files 不应包含 ${file}`)
+  }
+  assert.ok(!pkg.files.some(file => file === 'test' || file === 'test/' || file.startsWith('test/')))
+})

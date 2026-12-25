@@ -4,6 +4,24 @@
 
 （暂无）
 
+## [1.3.0] - 2026-12-25
+
+### Added
+- 保存前防呆：`saveKeys` 在写入 `remote.credentials.set` 之前检查最终 AccessKey ID（输入框或粘贴拆出的 `accessKeyId`）是否以 `ark-` 开头（忽略大小写）；命中即阻止保存、不调用 `remote.set`，并用双语 `notice` 提示改用 IAM 子用户 AccessKey（单独粘贴一个 `ark-…` 推理 Key 同样命中）。
+- 插件版本透传：`index.js` 启动时读取一次 `package.json` 的 `version`，`/api/ark-plan-usage` 的成功、`MISSING_CREDENTIALS`、非火山短路、`INTERNAL` 与 405 响应均附带 `version` 字段。
+- 一键复制脱敏诊断：视图归约层新增纯函数 `buildDiagnosticsText({ payload, state, testResult, lang })`，只输出白名单脱敏字段（`version`、`lang`、`route: provider/mode/tag`、`account: label/source`、`config: lowBalanceWarn/locale`、`test.ark` / `test.billing` 的 `code (status)`、`error` 错误码列表）；设置面板「测试连接」旁新增「复制诊断 / Copy diagnostics」按钮，调用 `navigator.clipboard.writeText` 并给出双语成功 / 失败 `notice`，剪贴板不可用或被拒绝时优雅降级、不抛未捕获异常。
+- 多币种低余额阈值：`lowBalanceWarn` 黄态阈值仅对 `CNY`（或未返回 `currency`）账户生效；`USD` / `JPY` / `HKD` 等外币不再套用人民币默认 `20`；欠费或可用余额 `≤ 0` 在所有币种下仍为红。
+- 可解释配速：`pace.ratePerHour > 0` 时配速预警附带估算速率（AFP 窗口 `~18 AFP/h`，Coding Plan 百分比窗口 `~24%/h`；`< 10` 保留 1 位小数、`≥ 10` 取整；中英双语），无速率时退回原文案。
+- 发版自动化：`.github/workflows/release.yml` 监听 `push.tags: ['v*']`、`permissions: contents: write`，依次 checkout → setup-node 24 → 校验 tag 与 `package.json` 版本一致 → `node --test` → `npm pack` → 用 runner 内置 `gh release`（无第三方 Action）创建或更新 Release 并上传 `.tgz`（已存在时 `--clobber` 覆盖资产）。
+- 社区协作：新增中英双语 `CONTRIBUTING.md`（四条红线、本地检查、发版检查清单）与 `.github/ISSUE_TEMPLATE/feature_request.md`；不纳入 npm 发包文件。
+
+### Fixed
+- `sessionUsageView` 可选字段容错：`undefined` / `null` 视为 `0`（省略 `cacheWriteTokens` / `cacheReadTokens` 时不再整行隐藏），仅非空且非有限数字或负数才判无效。
+
+### Changed
+- README 中英同步：多币种预警语义、BytePlus / 海外区域自定义 `openApiHost` / `region` 指引、配速估算速率示例、保存前防呆与复制诊断说明。
+- 测试 89 → 99 项。
+
 ## [1.2.0] - 2026-12-25
 
 ### Fixed

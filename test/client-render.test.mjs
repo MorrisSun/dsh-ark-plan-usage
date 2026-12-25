@@ -39,7 +39,7 @@ function findNode(node, predicate) {
 function depsEqual(a, b) { return a.length === b.length && a.every((value, index) => Object.is(value, b[index])) }
 
 /** 构造组件挂载环境：vm 沙箱 + React 最小实现 + 可编程 fetch。 */
-function mountClient({ fetchImpl, htmlLang = '', navLanguage = '', tokenUsage = null }) {
+function mountClient({ fetchImpl, htmlLang = '', navLanguage = '', tokenUsage = null, clipboard }) {
   const states = []
   const refs = []
   const memoRef = { key: null, fn: null }
@@ -82,6 +82,7 @@ function mountClient({ fetchImpl, htmlLang = '', navLanguage = '', tokenUsage = 
   const docListeners = {}
   const credCalls = []
   const fetchCalls = []
+  const clipboardWrites = []
 
   const sandbox = {
     window: {},
@@ -95,7 +96,12 @@ function mountClient({ fetchImpl, htmlLang = '', navLanguage = '', tokenUsage = 
       removeEventListener(type, fn) { docListeners[type] = (docListeners[type] ?? []).filter(fn0 => fn0 !== fn) },
       documentElement: { lang: htmlLang },
     },
-    navigator: { language: navLanguage },
+    navigator: {
+      language: navLanguage,
+      ...(clipboard === undefined
+        ? { clipboard: { writeText: async text => { clipboardWrites.push(text) } } }
+        : clipboard === null ? {} : { clipboard }),
+    },
     setInterval: (fn, ms) => { timers.push({ fn, ms }); return timers.length },
     clearInterval: () => {},
     URLSearchParams,
@@ -152,6 +158,7 @@ function mountClient({ fetchImpl, htmlLang = '', navLanguage = '', tokenUsage = 
     get docListeners() { return docListeners },
     get credCalls() { return credCalls },
     get fetchCalls() { return fetchCalls },
+    get clipboardWrites() { return clipboardWrites },
     get document() { return sandbox.document },
     get output() { return output },
     async settle() { await settle() },
@@ -531,4 +538,242 @@ test('会话用量静默降级：无投影 / 全零 / 无缓存读取时不显�
   const noCache = await openText({ tokenUsage: { uncachedInputTokens: 500, cacheReadTokens: 0, cacheWriteTokens: 0, outputTokens: 30 } })
   assert.ok(noCache.includes('本会话 · 输入 500 / 输出 30'), noCache)
   assert.ok(!noCache.includes('缓存命中'), noCache)
+})
+
+test('保存前拦截 ark- 推理 API Key（AK 输入框）：不调用 remote.set、不刷新，zh notice 明确提示', async () => {
+  const harness = mountClient({ fetchImpl: fetchServing(FULL_PAYLOAD) })
+  await harness.mount('volcengine')
+  findNode(harness.output, node => node.type === 'button').props.onClick()
+  await harness.settle()
+  findNode(harness.output, node => node.type === 'button' && collectText(node) === '设置').props.onClick()
+  await harness.settle()
+  const akInput = findNode(harness.output, node => node.type === 'input' && node.props?.placeholder === 'ARK_ACCESS_KEY_ID')
+  akInput.props.onChange({ target: { value: 'ark-1a2b3c4d5e6f7g8h' } })
+  await harness.settle()
+  const callsBefore = harness.fetchCalls.length
+  const saveButton = findNode(harness.output, node => node.type === 'button' && String(node.props?.className ?? '').includes('arku-button--primary'))
+  saveButton.props.onClick()
+  await harness.settle()
+  assert.equal(harness.credCalls.length, 0, '不得调用 remote.set')
+  assert.equal(harness.fetchCalls.length, callsBefore, '被拦截时不应触发刷新请求')
+  const text = collectText(harness.output)
+  assert.ok(text.includes('检测到方舟推理 API Key（ark- 开头），无法查询额度/余额，请改用 IAM 子用户 AccessKey'), text)
+  // 输入内容保留，方便用户修正
+  assert.equal(findNode(harness.output, node => node.type === 'input' && node.props?.placeholder === 'ARK_ACCESS_KEY_ID').props.value, 'ark-1a2b3c4d5e6f7g8h')
+})
+
+test('保存前拦截 ark- 推理 API Key（粘贴框单个推理 Key / 成对形式）：英文 notice、不是「请至少填写一项」', async () => {
+  const payload = { ...FULL_PAYLOAD, config: { lowBalanceWarn: 20, locale: 'en' } }
+  const harness = mountClient({ fetchImpl: fetchServing(payload) })
+  await harness.mount('volcengine')
+  findNode(harness.output, node => node.type === 'button').props.onClick()
+  await harness.settle()
+  findNode(harness.output, node => node.type === 'button' && collectText(node) === 'Settings').props.onClick()
+  await harness.settle()
+  const paste = findNode(harness.output, node => node.type === 'input' && node.props?.placeholder === 'Paste AK:SK or two lines')
+  paste.props.onChange({ target: { value: 'ark-9z8y7x6w5v4u3t2s' } })
+  await harness.settle()
+  const saveButton = findNode(harness.output, node => node.type === 'button' && String(node.props?.className ?? '').includes('arku-button--primary'))
+  saveButton.props.onClick()
+  await harness.settle()
+  assert.equal(harness.credCalls.length, 0)
+  let text = collectText(harness.output)
+  assert.ok(text.includes('Ark inference API key (ark-…) cannot query quota/balance — use an IAM sub-user AccessKey instead'), text)
+  assert.ok(!text.includes('Fill in at least one field'), text)
+  // 成对形式（ark- 作 ID 前缀）：仍拦截
+  paste.props.onChange({ target: { value: 'ark-9z8y7x6w5v4u3t2s:secret123456789' } })
+  await harness.settle()
+  findNode(harness.output, node => node.type === 'button' && String(node.props?.className ?? '').includes('arku-button--primary')).props.onClick()
+  await harness.settle()
+  text = collectText(harness.output)
+  assert.ok(text.includes('Ark inference API key (ark-…) cannot query quota/balance — use an IAM sub-user AccessKey instead'), text)
+  assert.equal(harness.credCalls.length, 0)
+})
+
+test('非 ark- 前缀的正常 AK/SK 仍可正常保存（拦截不误伤）', async () => {
+  const harness = mountClient({ fetchImpl: fetchServing(FULL_PAYLOAD) })
+  await harness.mount('volcengine')
+  findNode(harness.output, node => node.type === 'button').props.onClick()
+  await harness.settle()
+  findNode(harness.output, node => node.type === 'button' && collectText(node) === '设置').props.onClick()
+  await harness.settle()
+  const paste = findNode(harness.output, node => node.type === 'input' && node.props?.placeholder === 'AK:SK 或分两行粘贴')
+  paste.props.onChange({ target: { value: 'ARKLTvalidkey1234:secret12345678' } })
+  await harness.settle()
+  const saveButton = findNode(harness.output, node => node.type === 'button' && String(node.props?.className ?? '').includes('arku-button--primary'))
+  saveButton.props.onClick()
+  await harness.settle()
+  assert.deepEqual([...harness.credCalls], [
+    ['ARK_ACCESS_KEY_ID', 'ARKLTvalidkey1234'],
+    ['ARK_ACCESS_KEY_SECRET', 'secret12345678'],
+  ])
+})
+
+test('sessionUsageView 可选字段容错：省略 cacheWriteTokens / cacheReadTokens 仍展示输入/输出与命中率', async () => {
+  const openText = async tokenUsage => {
+    const harness = mountClient({ fetchImpl: fetchServing(FULL_PAYLOAD), tokenUsage })
+    await harness.mount('volcengine')
+    findNode(harness.output, node => node.type === 'button').props.onClick()
+    await harness.settle()
+    return collectText(harness.output)
+  }
+  // 省略 cacheWriteTokens：输入 = 1000 + 3000 = 4000 → 4.0k；命中率 3000/4000 = 75%
+  const noWrite = await openText({ uncachedInputTokens: 1000, cacheReadTokens: 3000, outputTokens: 500 })
+  assert.ok(noWrite.includes('本会话 · 缓存命中 75% · 输入 4.0k / 输出 500'), noWrite)
+  // cacheReadTokens 与 cacheWriteTokens 都省略：只显示输入/输出，不显示缓存命中
+  const noCacheFields = await openText({ uncachedInputTokens: 6000, outputTokens: 2100 })
+  assert.ok(noCacheFields.includes('本会话 · 输入 6.0k / 输出 2.1k'), noCacheFields)
+  assert.ok(!noCacheFields.includes('缓存命中'), noCacheFields)
+  // null 视为 0：不出现 NaN，只显示输出
+  const nulls = await openText({ uncachedInputTokens: null, cacheReadTokens: null, cacheWriteTokens: null, outputTokens: 30 })
+  assert.ok(nulls.includes('本会话 · 输出 30'), nulls)
+  assert.ok(!nulls.includes('NaN'), nulls)
+  // 负数仍判无效 → 整行隐藏
+  assert.ok(!(await openText({ uncachedInputTokens: -5, outputTokens: 10 })).includes('本会话'))
+})
+
+test('多币种 lowBalanceWarn：非 CNY（USD / JPY）不误触发黄态，但欠费或 ≤0 仍红；CNY / 缺 currency 按阈值黄', async () => {
+  const mountWith = async balance => {
+    const payload = { ...FULL_PAYLOAD, balance }
+    const harness = mountClient({ fetchImpl: fetchServing(payload) })
+    await harness.mount('volcengine')
+    return harness.pill()
+  }
+  const usdLow = await mountWith({ availableBalance: '5.00', currency: 'USD' })
+  assert.ok(!usdLow.className.includes('arku-pill--warn'), usdLow.className)
+  assert.ok(!usdLow.className.includes('arku-pill--error'), usdLow.className)
+  assert.ok(usdLow.text.includes('余额 $5.00'), usdLow.text)
+  const jpyLow = await mountWith({ availableBalance: '100', currency: 'JPY' })
+  assert.ok(!jpyLow.className.includes('arku-pill--warn'), jpyLow.className)
+  const hkdLow = await mountWith({ availableBalance: '5.00', currency: 'HKD' })
+  assert.ok(!hkdLow.className.includes('arku-pill--warn'), hkdLow.className)
+  // 外币欠费 → 红
+  const usdArrears = await mountWith({ availableBalance: '64.20', arrearsBalance: '10.00', currency: 'USD' })
+  assert.ok(usdArrears.className.includes('arku-pill--error'), usdArrears.className)
+  // 外币可用 ≤ 0 → 红
+  const usdZero = await mountWith({ availableBalance: '0', currency: 'USD' })
+  assert.ok(usdZero.className.includes('arku-pill--error'), usdZero.className)
+  // 仅 arrearsBalance、无 availableBalance、外币 → 红
+  const usdOnlyArrears = await mountWith({ arrearsBalance: '3.00', currency: 'JPY' })
+  assert.ok(usdOnlyArrears.className.includes('arku-pill--error'), usdOnlyArrears.className)
+  // CNY（含大小写）→ 黄
+  const cnyLow = await mountWith({ availableBalance: '5.00', currency: 'cny' })
+  assert.ok(cnyLow.className.includes('arku-pill--warn'), cnyLow.className)
+  // 未返回 currency → 仍按数值阈值黄
+  const noCurrency = await mountWith({ availableBalance: '5.00' })
+  assert.ok(noCurrency.className.includes('arku-pill--warn'), noCurrency.className)
+})
+
+test('配速预警附带估算速率：AFP/h 与 %/h、<10 保留 1 位小数、中英双语', async () => {
+  const afpWindow = { label: '5h', used: 180, total: 2000, percent: 9, resetAt: new Date(Date.now() + 8100000).toISOString(), pace: { remainingPercent: 91, depleted: false, exhaustsBeforeReset: true, etaMs: 8100000, ratePerHour: 18.04 } }
+  const pctWindow = { label: '5h', used: null, total: null, percent: 60, resetAt: new Date(Date.now() + 8100000).toISOString(), pace: { remainingPercent: 40, depleted: false, exhaustsBeforeReset: true, etaMs: 8100000, ratePerHour: 24.3 } }
+  const slowWindow = { label: '5h', used: 180, total: 2000, percent: 9, resetAt: new Date(Date.now() + 8100000).toISOString(), pace: { remainingPercent: 91, depleted: false, exhaustsBeforeReset: true, etaMs: 8100000, ratePerHour: 3.46 } }
+  const openText = async (windowFixture, locale) => {
+    const payload = {
+      ...FULL_PAYLOAD,
+      config: { lowBalanceWarn: 20, ...(locale ? { locale } : {}) },
+      items: [{ product: 'agent-plan', label: 'Agent Plan', windows: [windowFixture] }],
+    }
+    const harness = mountClient({ fetchImpl: fetchServing(payload) })
+    await harness.mount('volcengine')
+    findNode(harness.output, node => node.type === 'button').props.onClick()
+    await harness.settle()
+    return collectText(harness.output)
+  }
+  // 中文 AFP
+  const zhAfp = await openText(afpWindow)
+  assert.ok(zhAfp.includes('5h按当前配速（~18 AFP/h）2h15m 后耗尽，早于重置'), zhAfp)
+  // 中文百分比
+  const zhPct = await openText(pctWindow)
+  assert.ok(zhPct.includes('5h按当前配速（~24%/h）2h15m 后耗尽，早于重置'), zhPct)
+  // < 10 保留 1 位小数
+  const zhSlow = await openText(slowWindow)
+  assert.ok(zhSlow.includes('5h按当前配速（~3.5 AFP/h）2h15m 后耗尽，早于重置'), zhSlow)
+  // 英文 AFP / 百分比
+  const enAfp = await openText(afpWindow, 'en')
+  assert.ok(enAfp.includes('5h runs out in 2h15m (~18 AFP/h), before reset'), enAfp)
+  const enPct = await openText(pctWindow, 'en')
+  assert.ok(enPct.includes('5h runs out in 2h15m (~24%/h), before reset'), enPct)
+  // 没有 ratePerHour → 退回不带速率的原文案
+  const legacyWindow = { ...afpWindow, pace: { remainingPercent: 91, depleted: false, exhaustsBeforeReset: true, etaMs: 8100000 } }
+  const zhLegacy = await openText(legacyWindow)
+  assert.ok(zhLegacy.includes('5h按当前配速 2h15m 后耗尽，早于重置'), zhLegacy)
+  assert.ok(!zhLegacy.includes('（~'), zhLegacy)
+})
+
+test('复制诊断：成功写入剪贴板（仅脱敏字段，绝不含密钥）并给出 notice；en 错误码场景', async () => {
+  const payload = {
+    ...FULL_PAYLOAD, version: '1.3.0',
+    config: { lowBalanceWarn: 20, locale: 'auto' },
+  }
+  const testPayload = {
+    ok: true, account: 'AKLT…1234', source: 'env',
+    ark: { ok: true, status: 200, code: 'OK', detail: '正常（200）' },
+    billing: { ok: false, status: 403, code: 'MISSING_PERMISSION', detail: '403：缺 BillingReadOnlyAccess 权限' },
+  }
+  const harness = mountClient({ fetchImpl: async url => ({ json: async () => url.includes('/test') ? testPayload : payload }) })
+  await harness.mount('volcengine')
+  findNode(harness.output, node => node.type === 'button').props.onClick()
+  await harness.settle()
+  findNode(harness.output, node => node.type === 'button' && collectText(node) === '设置').props.onClick()
+  await harness.settle()
+  // 在输入框里填上"密钥"，验证诊断文本绝不包含它们
+  findNode(harness.output, node => node.type === 'input' && node.props?.placeholder === 'ARK_ACCESS_KEY_ID').props.onChange({ target: { value: 'AKLTsecretVALUE123456' } })
+  await harness.settle()
+  findNode(harness.output, node => node.type === 'input' && node.props?.placeholder === 'ARK_ACCESS_KEY_SECRET').props.onChange({ target: { value: 'superSecretValue987654' } })
+  await harness.settle()
+  findNode(harness.output, node => node.type === 'button' && collectText(node) === '测试连接').props.onClick()
+  await harness.settle()
+  findNode(harness.output, node => node.type === 'button' && collectText(node) === '复制诊断').props.onClick()
+  await harness.settle()
+  assert.equal(harness.clipboardWrites.length, 1)
+  const text = harness.clipboardWrites[0]
+  for (const needle of [
+    'version: 1.3.0', 'lang: zh', 'provider=volcengine', 'mode=agent-plan', 'tag=Agent Plan',
+    'label=AKLT…1234', 'source=env', 'lowBalanceWarn=20', 'locale=auto',
+    'test.ark: OK (200)', 'test.billing: MISSING_PERMISSION (403)', 'error: none',
+  ]) assert.ok(text.includes(needle), `诊断缺少 ${needle}: ${text}`)
+  assert.ok(!text.includes('AKLTsecretVALUE123456'), text)
+  assert.ok(!text.includes('superSecretValue987654'), text)
+  assert.ok(collectText(harness.output).includes('已复制诊断信息，可粘贴到 GitHub Issue'))
+
+  // en + 当前错误码（ok:false payload）：只输出 code，不泄露 message 原文
+  const errorPayload = { ok: false, code: 'INTERNAL', version: '1.3.0', route: ROUTE, message: '内部细节：should-not-leak-TOKEN-XYZ', config: { lowBalanceWarn: 20, locale: 'en' } }
+  const en = mountClient({ fetchImpl: fetchServing(errorPayload) })
+  await en.mount('volcengine')
+  findNode(en.output, node => node.type === 'button').props.onClick()
+  await en.settle()
+  findNode(en.output, node => node.type === 'button' && collectText(node) === 'Settings').props.onClick()
+  await en.settle()
+  findNode(en.output, node => node.type === 'button' && collectText(node) === 'Copy diagnostics').props.onClick()
+  await en.settle()
+  const enText = en.clipboardWrites[0]
+  assert.ok(enText.includes('lang: en'), enText)
+  assert.ok(enText.includes('locale=en'), enText)
+  assert.ok(enText.includes('error: INTERNAL'), enText)
+  assert.ok(enText.includes('test.ark: -'), enText)
+  assert.ok(!enText.includes('should-not-leak-TOKEN-XYZ'), enText)
+  assert.ok(collectText(en.output).includes('Diagnostics copied — paste them into your GitHub issue'))
+})
+
+test('复制诊断降级：剪贴板不可用 / 写入被拒绝时给出双语 notice，不抛未捕获异常', async () => {
+  const openAndCopy = async ({ locale, clipboard }) => {
+    const payload = { ...FULL_PAYLOAD, version: '1.3.0', config: { lowBalanceWarn: 20, ...(locale ? { locale } : {}) } }
+    const harness = mountClient({ fetchImpl: fetchServing(payload), clipboard })
+    await harness.mount('volcengine')
+    findNode(harness.output, node => node.type === 'button').props.onClick()
+    await harness.settle()
+    findNode(harness.output, node => node.type === 'button' && collectText(node) === (locale === 'en' ? 'Settings' : '设置')).props.onClick()
+    await harness.settle()
+    findNode(harness.output, node => node.type === 'button' && collectText(node) === (locale === 'en' ? 'Copy diagnostics' : '复制诊断')).props.onClick()
+    await harness.settle()
+    return harness
+  }
+  // 无 navigator.clipboard
+  const noClipboard = await openAndCopy({ clipboard: null })
+  assert.equal(noClipboard.clipboardWrites.length, 0)
+  assert.ok(collectText(noClipboard.output).includes('复制失败：剪贴板不可用，请检查浏览器权限后重试'))
+  // writeText throws（权限拒绝）
+  const deniedEn = await openAndCopy({ locale: 'en', clipboard: { writeText: async () => { throw new Error('denied') } } })
+  assert.ok(collectText(deniedEn.output).includes('Copy failed: clipboard unavailable — check browser permissions and try again'))
 })

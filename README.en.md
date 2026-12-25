@@ -30,6 +30,8 @@ An **unofficial** lightweight DeepSeek Harness plugin: on Volcengine Ark models 
 - **Composer pill**: `[Agent Plan] · 5h剩 78% 2h15m重置 · 余额 ¥64.20` — the tightest quota window, a live reset countdown, and available balance; error / unconfigured states show their own status text.
 - **Popover**: 5-hour / weekly / monthly progress bars, a live countdown computed from `resetAt`, pace warnings, balance details, a masked account label, Refresh and Settings.
 - **Ark models only**: the pill is hidden automatically on DeepSeek and other models (fixed behavior, no toggle).
+- **Redacted one-click diagnostics**: **Copy diagnostics** next to **Test connection** in Settings produces compact text ready to paste into a GitHub Bug Report (plugin version, UI language, route, masked account and source, `lowBalanceWarn` / `locale`, structured test-connection states, current error codes); it never includes AK/SK, raw error messages, or logs.
+- **Save-time guard**: an `ark-` Ark inference API key is blocked before saving (it cannot query quota/balance) — nothing is written to the credential store and a bilingual notice is shown.
 - **Read-only, least privilege**: only read-only Volcengine OpenAPI calls; no cloud resources are modified, no model routes registered, no tools injected into the LLM.
 - Zero third-party runtime dependencies, plain ESM JavaScript, no build / install scripts.
 
@@ -40,6 +42,7 @@ An **unofficial** lightweight DeepSeek Harness plugin: on Volcengine Ark models 
   - the official `dsh-volcengine-plugin` (provider `volcengine`), tagged Agent Plan / Coding Plan / PayGo from its `accessMode`;
   - or an `llm-pi-ai` custom route whose `baseURL` points to `volces.com` / `bytepluses.com`: a path containing `/api/plan` → Agent Plan, `/api/coding` → Coding Plan, anything else → PayGo;
   - provider IDs starting with `ark` or containing `volc` are treated as Volcengine (no tag, flattened display).
+- **BytePlus / overseas regions**: a custom route is also recognized as Volcengine / BytePlus when its `baseURL` hostname ends with `bytepluses.com` (plan type is still decided by path). For accounts outside the Volcengine China site, set `region` to your account's region and `openApiHost` to the matching platform / regional control-plane OpenAPI host in the plugin config (plain hostname; consult BytePlus console / OpenAPI docs — the default `open.volcengineapi.com` only serves the Volcengine China site).
 - A Volcengine IAM sub-account **AccessKey (AK/SK)**; read-only policies only (see "Configure credentials").
 
 ## Installation
@@ -113,11 +116,15 @@ Alternatively, set environment variables before starting DSH. Resolution priorit
 
 - **Pill**: `[Agent Plan]` / `[Coding Plan]` / `[PayGo]` is the route tag, followed by the tightest quota window with its live reset countdown, then the available balance.
   - Colors: progress bars turn **yellow** at **≥ 85%** usage or when the window is **projected to run out before reset** (`exhaustsBeforeReset`); **red** only when the window is exhausted, authentication failed, or the request failed. Balance: arrears (`arrearsBalance > 0`) or available balance `≤ 0` → red; available balance below `lowBalanceWarn` (default 20, `0` disables) → yellow (only when not already in an error state). A small yellow dot appears on the pill when the Agent Plan daily limit (`AFPDaily`) is used up (the popover title shows 日限额已用尽).
+  - Multi-currency: the `lowBalanceWarn` yellow threshold applies numerically only to **CNY** accounts (or when `currency` is absent); `USD` / `JPY` / `HKD` accounts are not flagged yellow by the CNY-denominated default `20`. Arrears (`arrearsBalance > 0`) or available balance `≤ 0` are still **red in every currency**.
   - Status text: unconfigured credentials, authentication failure, request failure, and "no data" states are shown directly on the pill (route tag preserved).
 - **Popover** (click the pill): three quota windows (AFP plans show "remaining / total"; Coding Plan shows percentages and is normalized to percentages for pace), pace warnings, daily-limit remaining quota and reset countdown (a single line under the bars when Agent Plan returns `daily`), balance details, the masked account label (`AKLT…last4`), **Refresh** (15-second debounce, shows "Refreshing…" while running) and **Settings**.
 - **Session info** (inside the popover only, after the balance section): when the DSH host exposes the `tokenUsage` session projection, one compact line appears at the bottom — `Session · Cache hit 55.6% · In 18.0k / Out 2.1k`. Input is `uncachedInputTokens + cacheReadTokens + cacheWriteTokens`; cache hit is `cacheReadTokens / input` (omitted when there is no cache read or zero input). When the projection is unavailable or the session has no usage yet, the line is **silently omitted** — it never takes L1 composer space.
+  - Pace warnings include the estimated pace when `pace.ratePerHour > 0`: AFP windows read `5h runs out in 2h15m (~18 AFP/h), before reset`, Coding Plan percentage windows read `5h runs out in 2h15m (~24%/h), before reset` (Chinese `5h按当前配速（~18 AFP/h）2h15m 后耗尽，早于重置` / `(~24%/h)`); rates `< 10` keep one decimal, `≥ 10` round to an integer, and windows without a rate fall back to the original text without parentheses.
 - Click outside or press **Esc** to close; the popover repositions above the composer when Settings expands or collapses.
 - **UI language**: built-in Chinese / English; resolved as `locale` config (`zh` / `en` / `auto`) → `document.documentElement.lang` → `navigator.language`, `zh*` → Chinese, otherwise English; numbers follow (`zh-CN` / `en-US`).
+- **Save-time guard**: before saving, if the final AccessKey ID (typed, or the `accessKeyId` parsed from the paste box) starts with `ark-` (case-insensitive), or the paste box holds only a single `ark-…` inference key, the save is blocked without touching the credential store and a bilingual notice asks for an IAM sub-user AccessKey.
+- **Copy diagnostics** (Settings, next to **Test connection**): clicking **Copy diagnostics (复制诊断)** writes the redacted text to the clipboard and shows a success notice; when the clipboard is unavailable or denied it shows a graceful failure notice without throwing. Diagnostic fields: `version`, `lang`, `route: provider/mode/tag`, `account: label/source`, `config: lowBalanceWarn/locale`, `test.ark` / `test.billing` as `code (status)`, and `error` (code list, `none` if empty).
 - Refresh behavior: successful results are cached for 60 s; while the pill is visible the data is polled every 5 minutes and the countdown ticks every 30 s. When the page is hidden (background), polling and ticking pause; returning to the foreground updates the countdown immediately and calls `load(false)` — the host then decides, based on the configured `cacheSeconds`, whether to serve the cache or refetch. When a `resetAt` crosses the current time, the plugin refreshes once automatically (showing "refreshed" briefly). Plan and balance are requested in parallel and de-duplicated in flight (requests sharing the same signature — `accountKey`, `route.mode`, `region`, `openApiHost` — share one request). PayGo routes query only the balance and skip plan queries. On network/upstream failure the last good snapshot is kept with a "stale since MM-DD HH:mm" note; 401/403 errors are shown directly instead of being masked by old data. With no credentials, no fake ¥0 is displayed.
 
 ## Troubleshooting
@@ -162,7 +169,7 @@ Edit values in the plugin manager. Defaults work for most users.
 | `includeBalance` | `true` | Whether to query account balance |
 | `cacheSeconds` | `60` | Success cache TTL in seconds (10–3600) |
 | `requestTimeoutMs` | `15000` | Per-request timeout in milliseconds (1000–60000) |
-| `lowBalanceWarn` | `20` | Available balance below this turns the pill yellow; `0` disables |
+| `lowBalanceWarn` | `20` | Available balance below this turns the pill yellow (CNY accounts or when `currency` is absent; `0` disables) |
 | `locale` | `auto` | UI language: `auto` (follow the host) / `zh` / `en` |
 | `snapshotFile` | empty (default `~/.dsh/ark-plan-usage/pace-snapshots.json`) | Pace snapshot file path |
 

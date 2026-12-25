@@ -1,5 +1,6 @@
 /** 火山方舟助手 — Host half。纯 JS 实现火山引擎 OpenAPI V4 签名，数据链路独立请求、独立容错；Client pill 负责渲染。 */
 import crypto from 'node:crypto'
+import { readFileSync } from 'node:fs'
 import { credentialRef } from '@deepseek-ai/dsh-credentials'
 import { launchEnvironmentOf } from '@deepseek-ai/dsh-launch-environment'
 import z from '@deepseek-ai/schemastery'
@@ -12,6 +13,15 @@ import { classifyProvider, maskAccount, CREDENTIAL_ENV_PAIRS } from './credentia
 
 export const name = 'ark-plan-usage'
 export const inject = ['webServer']
+
+/** 启动时读一次插件版本（与 package.json 同源），随响应透传给客户端做脱敏诊断；读不到时退回 0.0.0。 */
+const PLUGIN_VERSION = (() => {
+  try {
+    return String(JSON.parse(readFileSync(new URL('./package.json', import.meta.url), 'utf8')).version ?? '0.0.0')
+  } catch {
+    return '0.0.0'
+  }
+})()
 
 export const Config = z.object({
   accessKeyIdEnv: z.string().default('ARK_ACCESS_KEY_ID').volatile(),
@@ -298,7 +308,7 @@ export async function apply(ctx, config) {
     const route = classifyProvider(provider, { mode: officialMode(), piProviders: piProviders() })
     if (!route.volcengine) {
       // 非火山路由：不读凭据、不发任何上游请求（前端对非火山路由也不渲染）。
-      return { ok: true, route: { provider, ...route }, items: [] }
+      return { ok: true, route: { provider, ...route }, items: [], version: PLUGIN_VERSION }
     }
     const cred = await resolveCredentials(cfg)
     const refs = { default: { accessKeyId: cfg.accessKeyIdEnv, accessKeySecret: cfg.accessKeySecretEnv } }
@@ -306,6 +316,7 @@ export async function apply(ctx, config) {
       return {
         ok: false,
         code: 'MISSING_CREDENTIALS',
+        version: PLUGIN_VERSION,
         route: { provider, ...route },
         refs,
         config: { lowBalanceWarn: cfg.lowBalanceWarn, locale: cfg.locale },
@@ -348,6 +359,7 @@ export async function apply(ctx, config) {
     return {
       ok: true,
       fetchedAt,
+      version: PLUGIN_VERSION,
       route: { provider, ...route },
       account,
       refs,
@@ -383,7 +395,7 @@ export async function apply(ctx, config) {
       kind: 'exact',
       path: '/api/ark-plan-usage',
       resource: async request => {
-        if (request?.method && request.method !== 'GET') return json({ ok: false, code: 'METHOD_NOT_ALLOWED', message: '仅支持 GET' }, 405)
+        if (request?.method && request.method !== 'GET') return json({ ok: false, code: 'METHOD_NOT_ALLOWED', message: '仅支持 GET', version: PLUGIN_VERSION }, 405)
         let url
         try { url = new URL(request.url) } catch { url = null }
         const refresh = url?.searchParams?.get('refresh') === '1'
@@ -394,6 +406,7 @@ export async function apply(ctx, config) {
           payload = {
             ok: false,
             code: 'INTERNAL',
+            version: PLUGIN_VERSION,
             message: error?.message ?? String(error),
             route: { provider, ...classifyProvider(provider, { mode: officialMode(), piProviders: piProviders() }) },
           }

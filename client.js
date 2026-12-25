@@ -32,6 +32,8 @@ window.__ModuleLoader__.load({
         fallbackNote: '未订阅 Coding Plan，显示 Agent Plan 额度',
         staleNote: time => `更新失败，显示 ${time} 的快照`,
         paceWarning: (label, dur) => `${label}按当前配速 ${dur} 后耗尽，早于重置`,
+        paceWarningRateAfp: (label, dur, rate) => `${label}按当前配速（~${rate} AFP/h）${dur} 后耗尽，早于重置`,
+        paceWarningRatePct: (label, dur, rate) => `${label}按当前配速（~${rate}%/h）${dur} 后耗尽，早于重置`,
         afpLeft: (left, total) => `剩 ${left} / ${total} AFP`,
         usedLeft: (used, remaining) => `已用 ${used}${remaining != null ? ` · 剩 ${remaining}` : ''}`,
         resetSub: (dur, time) => `${dur} 后重置${time ? ` · ${time}` : ''}`,
@@ -49,6 +51,9 @@ window.__ModuleLoader__.load({
         pastePlaceholder: 'AK:SK 或分两行粘贴',
         save: '保存', saving: '保存中…',
         test: '测试连接', clear: '清除',
+        copyDiagnostics: '复制诊断',
+        diagnosticsCopied: '已复制诊断信息，可粘贴到 GitHub Issue',
+        diagnosticsCopyFailed: '复制失败：剪贴板不可用，请检查浏览器权限后重试',
         hintUnsaved: '「测试连接」检测的是已保存的凭据：输入框中的修改尚未保存，先点「保存」再测试。',
         hintSaved: '「测试连接」检测的是已保存的凭据（DSH 凭据库或环境变量）。',
         account: '当前账号',
@@ -58,6 +63,7 @@ window.__ModuleLoader__.load({
         iamSummary: '所需 IAM 只读权限',
         iamHint: '建议使用 IAM 子账号，仅授予 ArkReadOnlyAccess（套餐）与 BillingReadOnlyAccess（余额）。火山引擎控制台 → IAM · 用户与角色 → 新建/进入子用户 → 创建 AccessKey；Secret 仅创建时完整显示。',
         needOne: '请至少填写一项',
+        arkKeyBlocked: '检测到方舟推理 API Key（ark- 开头），无法查询额度/余额，请改用 IAM 子用户 AccessKey',
         identified: '已识别 AK/SK，请点击「保存」',
         savedNotice: '已保存，正在刷新…',
         saveFailed: msg => `保存失败：${msg}`,
@@ -101,6 +107,8 @@ window.__ModuleLoader__.load({
         fallbackNote: 'Coding Plan not subscribed — showing Agent Plan quota',
         staleNote: time => `Update failed — showing snapshot from ${time}`,
         paceWarning: (label, dur) => `${label} runs out in ${dur} at current pace, before reset`,
+        paceWarningRateAfp: (label, dur, rate) => `${label} runs out in ${dur} (~${rate} AFP/h), before reset`,
+        paceWarningRatePct: (label, dur, rate) => `${label} runs out in ${dur} (~${rate}%/h), before reset`,
         afpLeft: (left, total) => `${left} / ${total} AFP left`,
         usedLeft: (used, remaining) => `Used ${used}${remaining != null ? ` · ${remaining} left` : ''}`,
         resetSub: (dur, time) => `${dur} reset${time ? ` · ${time}` : ''}`,
@@ -118,6 +126,9 @@ window.__ModuleLoader__.load({
         pastePlaceholder: 'Paste AK:SK or two lines',
         save: 'Save', saving: 'Saving…',
         test: 'Test connection', clear: 'Clear',
+        copyDiagnostics: 'Copy diagnostics',
+        diagnosticsCopied: 'Diagnostics copied — paste them into your GitHub issue',
+        diagnosticsCopyFailed: 'Copy failed: clipboard unavailable — check browser permissions and try again',
         hintUnsaved: '"Test connection" checks the saved credentials — your edits are not saved yet. Click Save first.',
         hintSaved: '"Test connection" checks the saved credentials (DSH credential store or environment variables).',
         account: 'Account',
@@ -127,6 +138,7 @@ window.__ModuleLoader__.load({
         iamSummary: 'Required IAM read-only permissions',
         iamHint: 'Use an IAM sub-user with only ArkReadOnlyAccess (quota) and BillingReadOnlyAccess (balance). Volcengine console → IAM · Users & Roles → create/open sub-user → create AccessKey; the Secret is shown only once.',
         needOne: 'Fill in at least one field',
+        arkKeyBlocked: 'Ark inference API key (ark-…) cannot query quota/balance — use an IAM sub-user AccessKey instead',
         identified: 'AK/SK recognized — click Save',
         savedNotice: 'Saved — refreshing…',
         saveFailed: msg => `Save failed: ${msg}`,
@@ -186,6 +198,9 @@ window.__ModuleLoader__.load({
       return null
     }
 
+    /** 方舟推理 API Key 特征：`ark-` 开头（不是控制面 AK，无法调用额度 / 余额只读接口）。 */
+    const looksLikeInferenceKey = value => typeof value === 'string' && value.trim().toLowerCase().startsWith('ark-')
+
     const remainingOf = percent => percent == null ? null : Math.max(0, Math.min(100, 100 - percent))
     const fmtPercent = percent => percent == null ? '—' : `${Math.round(percent * 10) / 10}%`
     const fmtNumber = (value, L) => value == null ? '—' : Intl.NumberFormat(L?.numLocale ?? 'zh-CN', { maximumFractionDigits: 2 }).format(value)
@@ -228,6 +243,8 @@ window.__ModuleLoader__.load({
       if (value >= 1000) return `${(value / 1000).toFixed(1)}k`
       return String(Math.round(value))
     }
+    /** 估算速率文案：< 10 保留 1 位小数，>= 10 取整（如 3.46 → 3.5、18.04 → 18）。 */
+    const fmtRatePerHour = rate => rate < 10 ? (Math.round(rate * 10) / 10).toFixed(1) : String(Math.round(rate))
     const titleCase = value => typeof value === 'string' && value ? value.charAt(0).toUpperCase() + value.slice(1) : value
     /** 以 resetAt 计算实时倒计时（跨 tick 更新）；没有 resetAt 时退回宿主随包下发的 resetInMs。 */
     const resetInMsNow = (window, nowMs) => {
@@ -300,10 +317,19 @@ window.__ModuleLoader__.load({
      */
     function sessionUsageView(usage) {
       if (!usage || typeof usage !== 'object') return null
-      const uncached = Number(usage.uncachedInputTokens)
-      const cacheRead = Number(usage.cacheReadTokens)
-      const cacheWrite = Number(usage.cacheWriteTokens)
-      const output = Number(usage.outputTokens)
+      // 可选字段容错：undefined / null 视为 0（部分模型或宿主版本会省略 cacheWriteTokens / cacheReadTokens）；
+      // 非空但不是有限数字（含负数）才判无效并返回 null。
+      const bucket = value => {
+        if (value === undefined || value === null) return 0
+        if (typeof value !== 'number' && typeof value !== 'string') return NaN
+        if (typeof value === 'string' && value.trim() === '') return NaN
+        const n = Number(value)
+        return Number.isFinite(n) && n >= 0 ? n : NaN
+      }
+      const uncached = bucket(usage.uncachedInputTokens)
+      const cacheRead = bucket(usage.cacheReadTokens)
+      const cacheWrite = bucket(usage.cacheWriteTokens)
+      const output = bucket(usage.outputTokens)
       if (![uncached, cacheRead, cacheWrite, output].every(Number.isFinite)) return null
       const inputTokens = uncached + cacheRead + cacheWrite
       if (inputTokens <= 0 && output <= 0) return null
@@ -323,6 +349,37 @@ window.__ModuleLoader__.load({
       if (view.outputTokens > 0) tokens.push(L.outputTokens(fmtTokens(view.outputTokens)))
       if (tokens.length) parts.push(tokens.join(' / '))
       return parts.length ? `${L.sessionPrefix}${parts.join(' · ')}` : null
+    }
+
+    /**
+     * 生成可直接粘贴进 GitHub Bug Report 的脱敏诊断文本（纯函数，白名单字段）。
+     * 只读 payload / state / testResult / lang 的脱敏字段：绝不含 AK/SK、密钥片段、原始错误 message 或日志。
+     */
+    function buildDiagnosticsText({ payload, state, testResult, lang }) {
+      const route = payload?.route ?? {}
+      const account = payload?.account ?? {}
+      const config = payload?.config ?? {}
+      const dash = value => value === undefined || value === null || value === '' ? '-' : String(value)
+      const outcome = result => result ? `${dash(result.code)} (${dash(result.status)})` : '-'
+      // 当前错误码（只收集 code 类标识，绝不带 message 文本）
+      const codes = []
+      if (state?.error) codes.push('FETCH_FAILED')
+      if (payload?.ok === false && payload?.code) codes.push(payload.code)
+      for (const item of Array.isArray(payload?.items) ? payload.items : []) if (item?.error?.code) codes.push(item.error.code)
+      if (payload?.balance?.error?.code) codes.push(payload.balance.error.code)
+      if (testResult?.ok === false && testResult?.code) codes.push(testResult.code)
+      const errorCodes = [...new Set(codes.map(code => String(code)))]
+      return [
+        'Ark helper diagnostics',
+        `version: ${dash(payload?.version)}`,
+        `lang: ${dash(lang)}`,
+        `route: provider=${dash(route.provider)}, mode=${dash(route.mode)}, tag=${dash(route.tag)}`,
+        `account: label=${dash(account.label)}, source=${dash(account.source)}`,
+        `config: lowBalanceWarn=${dash(config.lowBalanceWarn)}, locale=${dash(config.locale)}`,
+        `test.ark: ${outcome(testResult?.ark)}`,
+        `test.billing: ${outcome(testResult?.billing)}`,
+        `error: ${errorCodes.length ? errorCodes.join(', ') : 'none'}`,
+      ].join('\n')
     }
 
     /** L1 常驻条视图归约：把 payload/state 归约为 pill 片段、摘要文本、颜色语义与渲染分组。 */
@@ -365,8 +422,13 @@ window.__ModuleLoader__.load({
       const lowBalanceWarn = Number(payload?.config?.lowBalanceWarn ?? 0)
       const availNum = balance && balance.availableBalance != null ? Number(balance.availableBalance) : NaN
       const hasArrears = balance ? Number(balance.arrearsBalance) > 0 : false
+      // 多币种：黄态阈值默认按人民币口径（CNY 或未返回 currency）；USD / JPY / HKD 等外币账户不套用 CNY 数值阈值。
       if (hasArrears || (Number.isFinite(availNum) && availNum <= 0)) tone = 'error'
-      else if (Number.isFinite(availNum) && lowBalanceWarn > 0 && availNum < lowBalanceWarn && tone !== 'error') tone = 'warn'
+      else {
+        const currency = typeof balance?.currency === 'string' ? balance.currency.trim().toUpperCase() : ''
+        const warnCurrencyOk = currency === '' || currency === 'CNY'
+        if (warnCurrencyOk && Number.isFinite(availNum) && lowBalanceWarn > 0 && availNum < lowBalanceWarn && tone !== 'error') tone = 'warn'
+      }
       // 错误/未配置状态：保留路由标签并拼接状态文案，避免只显示孤立的 [tag]；
       // 正常状态没有额度/余额段时（如刚拿到路由但暂无数据）同样退回 summaryText。
       const errorState = Boolean(state?.error || missing || payload?.ok === false || authInvalid)
@@ -529,7 +591,18 @@ window.__ModuleLoader__.load({
         : null
       const paceWarnings = windows
         .filter(w => w.pace?.exhaustsBeforeReset === true && w.pace?.depleted !== true && (w.pace?.etaMs ?? 0) > 0)
-        .map(w => L.paceWarning(L.windowLabels[w.label] ?? w.label, fmtDuration(w.pace.etaMs, L)))
+        .map(w => {
+          const label = L.windowLabels[w.label] ?? w.label
+          const dur = fmtDuration(w.pace.etaMs, L)
+          const rate = Number(w.pace.ratePerHour)
+          if (Number.isFinite(rate) && rate > 0) {
+            const rateText = fmtRatePerHour(rate)
+            // AFP 绝对用量窗口 → AFP/h；Coding Plan 百分比窗口（used 缺失、仅 percent）→ %/h
+            if (w.used != null && w.total != null) return L.paceWarningRateAfp(label, dur, rateText)
+            if (w.used == null && w.percent != null) return L.paceWarningRatePct(label, dur, rateText)
+          }
+          return L.paceWarning(label, dur)
+        })
       return h('div', { className: 'arku-section', key: item.product },
         h('div', { className: 'arku-title' },
           h('span', { className: 'arku-title-label' }, h(GaugeIcon), h('span', null, heading, exhaustedDaily ? h('span', { className: 'arku-warn' }, L.dailyExhaustedSuffix) : null)),
@@ -704,6 +777,9 @@ window.__ModuleLoader__.load({
             const parsedPair = pasted ? parsePairText(pasted) : null
             const finalId = parsedPair?.accessKeyId ?? id
             const finalSk = parsedPair?.secretKey ?? sk
+            // 保存前拦截：最终 AccessKey ID（输入框或粘贴拆出的 accessKeyId）以 ark- 开头（忽略大小写）→ 阻止保存、不调用 remote.set。
+            // 单独的粘贴框原文为 ark-… 且没有可用成对值时同样给出该提示（而不是「请至少填写一项」）。
+            if (looksLikeInferenceKey(finalId) || (!finalId && !finalSk && looksLikeInferenceKey(pasted))) { setNotice(L.arkKeyBlocked); return }
             if (!finalId && !finalSk) { setNotice(L.needOne); return }
             if (finalId) await remote.set(refs.accessKeyId, finalId)
             if (finalSk) await remote.set(refs.accessKeySecret, finalSk)
@@ -747,6 +823,19 @@ window.__ModuleLoader__.load({
             setTestResult({ ok: false, code: 'ERROR', message: error?.message ?? String(error) })
           } finally {
             setBusy(false)
+          }
+        }
+
+        /** 复制脱敏诊断包：剪贴板不可用 / 被拒绝时优雅降级为 notice 提示，不抛未捕获异常。 */
+        const copyDiagnostics = async () => {
+          try {
+            const text = buildDiagnosticsText({ payload, state, testResult, lang })
+            const clipboard = typeof navigator !== 'undefined' ? navigator.clipboard : null
+            if (!clipboard || typeof clipboard.writeText !== 'function') throw new Error('clipboard unavailable')
+            await clipboard.writeText(text)
+            setNotice(L.diagnosticsCopied)
+          } catch {
+            setNotice(L.diagnosticsCopyFailed)
           }
         }
 
@@ -804,6 +893,7 @@ window.__ModuleLoader__.load({
           h('div', { className: 'arku-form-actions' },
             h('button', { type: 'button', className: 'arku-button arku-button--primary', disabled: busy, onClick: saveKeys }, busy ? L.saving : L.save),
             h('button', { type: 'button', className: 'arku-button', disabled: busy, onClick: runTest }, L.test),
+            h('button', { type: 'button', className: 'arku-button', onClick: copyDiagnostics }, L.copyDiagnostics),
             !missing ? h('button', { type: 'button', className: 'arku-button', disabled: busy, onClick: clearKeys }, L.clear) : null,
           ),
           h('p', { className: 'arku-hint' }, pasteText || accessKeyId || secretKey ? L.hintUnsaved : L.hintSaved),

@@ -528,3 +528,30 @@ test('fetchedAt：非 PayGo 路由取 Plan / Balance 中较新的时间（余额
     globalThis.fetch = originalFetch
   }
 })
+
+test('响应透传插件版本号 version：ok / MISSING_CREDENTIALS / 非火山短路分支均与 package.json 一致', async () => {
+  const mock = createFetchMock()
+  const originalFetch = globalThis.fetch
+  globalThis.fetch = mock.fetch
+  try {
+    const pkgVersion = JSON.parse(fs.readFileSync(new URL('../package.json', import.meta.url), 'utf8')).version
+    const harness = createHarness({ env: { ARK_ACCESS_KEY_ID: 'AKLTaaaaaaaa1234', ARK_ACCESS_KEY_SECRET: 'sk-1' } })
+    const { resource } = await applyOnce(harness)
+    const ok = await getPayload(harness, resource, { refresh: true })
+    assert.equal(ok.payload.ok, true)
+    assert.equal(ok.payload.version, pkgVersion)
+    // 未配置凭据分支
+    const noCreds = createHarness({ env: {} })
+    const applied = await applyOnce(noCreds)
+    const missing = await getPayload(noCreds, applied.resource)
+    assert.equal(missing.payload.code, 'MISSING_CREDENTIALS')
+    assert.equal(missing.payload.version, pkgVersion)
+    // 非火山短路分支也带 version（不发上游请求）
+    const nonVolc = await getPayload(noCreds, applied.resource, { provider: 'deepseek-account' })
+    assert.equal(nonVolc.payload.ok, true)
+    assert.equal(nonVolc.payload.version, pkgVersion)
+    assert.equal(mock.calls.length, 3, '仅 ok 分支的 3 次上游调用，其余分支不应发请求')
+  } finally {
+    globalThis.fetch = originalFetch
+  }
+})
