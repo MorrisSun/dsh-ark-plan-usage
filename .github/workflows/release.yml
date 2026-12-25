@@ -30,8 +30,43 @@ jobs:
         run: |
           VERSION="${GITHUB_REF_NAME#v}"
           TGZ="dsh-ark-plan-usage-${VERSION}.tgz"
+          NOTES_FILE="/tmp/release-notes.md"
+          rm -f "$NOTES_FILE"
+          # 用内置 node 从 CHANGELOG.md 提取当前版本对应的「## [<version>]」段落（截至下一个「## [」标题之前）
+          RELEASE_VERSION="$VERSION" RELEASE_NOTES="$NOTES_FILE" node <<'NODE'
+          const fs = require('node:fs')
+          const version = process.env.RELEASE_VERSION
+          const out = process.env.RELEASE_NOTES
+          const changelog = fs.readFileSync('CHANGELOG.md', 'utf8')
+          const heading = `## [${version}]`
+          const start = changelog.indexOf(heading)
+          let title = ''
+          let content = ''
+          if (start !== -1) {
+            const rest = changelog.slice(start)
+            const next = rest.slice(heading.length).search(/\r?\n## \[/)
+            const section = next === -1 ? rest : rest.slice(0, heading.length + next)
+            const newline = section.indexOf('\n')
+            title = (newline === -1 ? section : section.slice(0, newline)).trim()
+            content = (newline === -1 ? '' : section.slice(newline + 1)).trim()
+          }
+          if (content) {
+            fs.writeFileSync(out, `${title}\n\n${content}\n`)
+            console.log(`Release notes for ${version} extracted from CHANGELOG.md (${content.length} chars)`)
+          } else {
+            console.log(`No non-empty CHANGELOG.md section for ${version}; falling back to --generate-notes`)
+          }
+          NODE
+          if [ -s "$NOTES_FILE" ]; then
+            NOTES_FLAG=(--notes-file "$NOTES_FILE")
+          else
+            NOTES_FLAG=(--generate-notes)
+          fi
           if gh release view "${GITHUB_REF_NAME}" --repo "${GITHUB_REPOSITORY}" >/dev/null 2>&1; then
             gh release upload "${GITHUB_REF_NAME}" "${TGZ}" --repo "${GITHUB_REPOSITORY}" --clobber
+            if [ -s "$NOTES_FILE" ]; then
+              gh release edit "${GITHUB_REF_NAME}" --repo "${GITHUB_REPOSITORY}" --notes-file "$NOTES_FILE"
+            fi
           else
-            gh release create "${GITHUB_REF_NAME}" "${TGZ}" --repo "${GITHUB_REPOSITORY}" --title "${GITHUB_REF_NAME}" --notes "Automated release ${GITHUB_REF_NAME}. See CHANGELOG.md for details."
+            gh release create "${GITHUB_REF_NAME}" "${TGZ}" --repo "${GITHUB_REPOSITORY}" --title "${GITHUB_REF_NAME}" "${NOTES_FLAG[@]}"
           fi

@@ -1,6 +1,8 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
+import { execFileSync } from 'node:child_process'
 import fs from 'node:fs'
+import os from 'node:os'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 
@@ -151,4 +153,80 @@ test('发版自动化与社区模板：release.yml 仅 tag 触发、最小权限
     assert.ok(!file.startsWith('.github') && !file.includes('CONTRIBUTING'), `files 不应包含 ${file}`)
   }
   assert.ok(!pkg.files.some(file => file === 'test' || file === 'test/' || file.startsWith('test/')))
+})
+
+test('发版说明：release.yml 用内置 node 从 CHANGELOG.md 提取当前版本段落 → /tmp/release-notes.md，--notes-file 优先、--generate-notes 回退', () => {
+  const wf = read('.github/workflows/release.yml')
+  assert.match(wf, /node <<'NODE'/, '应使用内置 node 内联脚本提取 release notes')
+  assert.match(wf, /readFileSync\('CHANGELOG\.md'/, '应从 CHANGELOG.md 读取')
+  assert.match(wf, /NOTES_FILE="\/tmp\/release-notes\.md"/)
+  assert.match(wf, /NOTES_FLAG=\(--notes-file "\$NOTES_FILE"\)/)
+  assert.match(wf, /NOTES_FLAG=\(--generate-notes\)/)
+  assert.match(wf, /gh release create[^\n]*"\$\{NOTES_FLAG\[@\]\}"/)
+  // 仍保持仅 v* tag 触发、contents: write、无第三方 Action
+  assert.match(wf, /push:\s*\n\s*tags:\s*\['v\*'\]/)
+  assert.match(wf, /permissions:\s*\n\s*contents:\s*write/)
+  const uses = [...wf.matchAll(/uses:\s*(\S+)/g)].map(match => match[1])
+  assert.deepEqual(uses.sort(), ['actions/checkout@v4', 'actions/setup-node@v4'])
+
+  // 真实执行从 workflow 中提取出的内联脚本：当前版本段落 → 临时文件；未知版本 → 不写文件（触发回退）
+  const match = wf.match(/node <<'NODE'\n([\s\S]*?)\n\s*NODE\n/)
+  assert.ok(match, '应能定位 node heredoc 脚本体')
+  const lines = match[1].split('\n')
+  const indent = Math.min(...lines.filter(line => line.trim()).map(line => line.match(/^ */)[0].length))
+  const script = lines.map(line => line.slice(indent)).join('\n')
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'arku-notes-'))
+  try {
+    const scriptFile = path.join(tmp, 'extract-notes.cjs')
+    fs.writeFileSync(scriptFile, script)
+    fs.copyFileSync(path.join(root, 'CHANGELOG.md'), path.join(tmp, 'CHANGELOG.md'))
+    const notesFile = path.join(tmp, 'release-notes.md')
+    const run = version => execFileSync(process.execPath, [scriptFile], {
+      cwd: tmp,
+      env: { ...process.env, RELEASE_VERSION: version, RELEASE_NOTES: notesFile },
+      encoding: 'utf8',
+    })
+    // 当前版本：提取到非空段落，内容截止到下一个 ## [ 标题之前
+    const out = run(pkg.version)
+    assert.ok(fs.existsSync(notesFile), '应写出临时 release notes 文件')
+    const notes = fs.readFileSync(notesFile, 'utf8')
+    assert.ok(notes.startsWith(`## [${pkg.version}]`), notes.slice(0, 60))
+    assert.ok(notes.length > 40)
+    assert.ok(notes.endsWith('\n'))
+    const nextHeading = notes.indexOf('\n## [', 5)
+    assert.equal(nextHeading, -1, '不应包含下一个版本的段落')
+    assert.ok(out.includes('extracted from CHANGELOG.md'))
+    // 未知版本：不写文件、提示回退
+    fs.rmSync(notesFile, { force: true })
+    const fallbackOut = run('99.99.99')
+    assert.ok(fallbackOut.includes('falling back to --generate-notes'))
+    assert.ok(!fs.existsSync(notesFile), '无匹配段落时不应写 notes 文件，让 workflow 走 --generate-notes')
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true })
+  }
+})
+
+test('社区健康文件：CODE_OF_CONDUCT.md 与 PR 模板内容齐全、不含私人邮箱、不进发包白名单', () => {
+  const coc = read('CODE_OF_CONDUCT.md')
+  for (const needle of ['Contributor Covenant', 'Our pledge', '我们的承诺', 'Expected behavior', '鼓励的行为', 'Unacceptable behavior', '不可接受的行为', 'Scope', '适用范围', 'Reporting & enforcement', '举报与执行', 'GitHub Issues', 'Security Advisories', 'contributor-covenant.org']) {
+    assert.ok(coc.includes(needle), `CODE_OF_CONDUCT 缺少 ${needle}`)
+  }
+  assert.ok(!/[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}/.test(coc), '不应包含个人隐私邮箱')
+  assert.match(coc, /security\/advisories\/new/, '敏感事项应指向 Security Advisories')
+
+  const pr = read('.github/pull_request_template.md')
+  for (const needle of [
+    '变更摘要', '验证方式',
+    '零第三方运行时依赖、纯 ESM、无构建 / 安装脚本',
+    '严格只读最小权限、不包含任何 AK/SK 或真实账号数据',
+    '已补充或更新对应测试且 `node --test` 全部通过',
+    '若涉及配置项或界面文案变更，已同步 `cordis.patch.yml`、双语文案及 `README.md` / `README.en.md`',
+  ]) assert.ok(pr.includes(needle), `PR 模板缺少 ${needle}`)
+  assert.equal((pr.match(/^- \[ \]/gm) ?? []).length, 4, 'PR 模板应恰有 4 条红线勾选项')
+
+  // 发包体积守卫：社区文件与 .github 均不得进入 files 白名单
+  for (const file of ['CODE_OF_CONDUCT.md', '.github/pull_request_template.md', '.github/workflows/release.yml', '.github/workflows/test.yml', 'CONTRIBUTING.md']) {
+    assert.ok(!pkg.files.includes(file), `${file} 不应加入 package.json files`)
+  }
+  assert.ok(!pkg.files.some(file => file.startsWith('.github') || file.startsWith('CODE_OF_CONDUCT') || file.startsWith('CONTRIBUTING')), 'files 不应包含任何社区 / GitHub 文件')
 })

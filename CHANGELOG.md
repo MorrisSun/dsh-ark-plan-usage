@@ -2,7 +2,8 @@
 
 ## [Unreleased]
 
-（暂无）
+- 社区健康度：新增 `CODE_OF_CONDUCT.md`（Contributor Covenant v2.1 精简双语版，举报渠道为 GitHub Issues / Security Advisories）与 `.github/pull_request_template.md`（变更摘要、验证方式与四条红线自查清单）；二者均不进入 npm 发包（`files` 白名单不变）。
+- 发版自动化：`.github/workflows/release.yml` 的发布步骤改用内置 `node` 从 `CHANGELOG.md` 提取当前版本 `## [<version>]` 段落写入 `/tmp/release-notes.md`，以 `--notes-file` 传给 `gh release create`；未匹配到非空段落时回退 `--generate-notes`；已存在 Release 时覆盖上传资产并在提取成功时同步更新 notes。
 
 ## [1.3.0] - 2026-12-25
 
