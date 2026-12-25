@@ -39,7 +39,7 @@ function findNode(node, predicate) {
 function depsEqual(a, b) { return a.length === b.length && a.every((value, index) => Object.is(value, b[index])) }
 
 /** 构造组件挂载环境：vm 沙箱 + React 最小实现 + 可编程 fetch。 */
-function mountClient({ fetchImpl }) {
+function mountClient({ fetchImpl, htmlLang = '', navLanguage = '', tokenUsage = null }) {
   const states = []
   const refs = []
   const memoRef = { key: null, fn: null }
@@ -93,7 +93,9 @@ function mountClient({ fetchImpl }) {
       createElement: () => ({}),
       addEventListener(type, fn) { (docListeners[type] ??= []).push(fn) },
       removeEventListener(type, fn) { docListeners[type] = (docListeners[type] ?? []).filter(fn0 => fn0 !== fn) },
+      documentElement: { lang: htmlLang },
     },
+    navigator: { language: navLanguage },
     setInterval: (fn, ms) => { timers.push({ fn, ms }); return timers.length },
     clearInterval: () => {},
     URLSearchParams,
@@ -138,6 +140,12 @@ function mountClient({ fetchImpl }) {
     }
   }
 
+  const makeProps = selection => ({
+    useProjection: key => key === 'modelSelection'
+      ? { next: { provider: selection } }
+      : key === 'tokenUsage' ? tokenUsage : null,
+  })
+
   const harness = {
     get output() { return output },
     get timers() { return timers },
@@ -148,13 +156,13 @@ function mountClient({ fetchImpl }) {
     get output() { return output },
     async settle() { await settle() },
     async mount(selection) {
-      props = { useProjection: key => key === 'modelSelection' ? { next: { provider: selection } } : null }
+      props = makeProps(selection)
       renderOnce()
       await settle()
       return harness
     },
     async switchProvider(selection) {
-      props = { useProjection: key => key === 'modelSelection' ? { next: { provider: selection } } : null }
+      props = makeProps(selection)
       dirty = true
       renderOnce()
       await settle()
@@ -392,4 +400,135 @@ test('后台静默：document.hidden 时 tick 不发请求', async () => {
   ticker.fn()
   await harness.settle()
   assert.equal(harness.fetchCalls.length, callsBefore)
+})
+
+const FULL_PAYLOAD = {
+  ok: true, fetchedAt: NOW_ISO, route: ROUTE,
+  account: { label: 'AKLT…1234', source: 'env' },
+  items: [{ product: 'agent-plan', label: 'Agent Plan', windows: [{ label: '5h', used: 440, total: 2000, percent: 22, resetAt: new Date(Date.now() + 7200000).toISOString(), pace: { remainingPercent: 78, depleted: false, exhaustsBeforeReset: false, resetInMs: 7200000 } }] }],
+  balance: { availableBalance: '64.20', cashBalance: '80.00', currency: 'CNY' },
+  config: { lowBalanceWarn: 20 },
+}
+
+test('切回前台走 load(false)：不绕过缓存（URL 不带 refresh=1）', async () => {
+  const harness = mountClient({ fetchImpl: fetchServing(FULL_PAYLOAD) })
+  await harness.mount('volcengine')
+  const callsBefore = harness.fetchCalls.length
+  const listener = harness.docListeners.visibilitychange?.[0]
+  assert.ok(listener, '应注册 visibilitychange 监听')
+  listener()
+  await harness.settle()
+  assert.equal(harness.fetchCalls.length, callsBefore + 1)
+  assert.ok(!harness.fetchCalls[harness.fetchCalls.length - 1].includes('refresh=1'), harness.fetchCalls.join(' | '))
+})
+
+test('仅 arrearsBalance > 0（无 availableBalance）仍标红', async () => {
+  const payload = { ...FULL_PAYLOAD, balance: { arrearsBalance: '10.00', currency: 'CNY' } }
+  const harness = mountClient({ fetchImpl: fetchServing(payload) })
+  await harness.mount('volcengine')
+  const pill = harness.pill()
+  assert.ok(pill.className.includes('arku-pill--error'), pill.className)
+})
+
+test('locale=en：pill / 浮层 / 设置 / 测试连接完整英文渲染', async () => {
+  const payload = { ...FULL_PAYLOAD, config: { lowBalanceWarn: 20, locale: 'en' } }
+  const testPayload = {
+    ok: true, account: 'AKLT…1234', source: 'env',
+    ark: { ok: true, status: 200, code: 'OK', detail: '正常（200）' },
+    billing: { ok: false, status: 403, code: 'MISSING_PERMISSION', detail: '403：缺 BillingReadOnlyAccess 权限' },
+  }
+  const harness = mountClient({ fetchImpl: async url => ({ json: async () => url.includes('/test') ? testPayload : payload }) })
+  await harness.mount('volcengine')
+  const pill = harness.pill()
+  assert.ok(pill.text.includes('[Agent Plan]'), pill.text)
+  assert.ok(pill.text.includes('5h 78% left'), pill.text)
+  assert.match(pill.text, /\d+h\d+m reset/, pill.text)
+  assert.ok(pill.text.includes('Bal ¥64.20'), pill.text)
+  assert.ok(pill.title.startsWith('Ark helper'), pill.title)
+  // 展开浮层
+  findNode(harness.output, node => node.type === 'button').props.onClick()
+  await harness.settle()
+  let text = collectText(harness.output)
+  assert.ok(text.includes('Updated '), text)
+  assert.ok(text.includes('Balance'), text)
+  assert.ok(text.includes('Avail ¥64.20'), text)
+  assert.ok(text.includes('Cash'), text)
+  assert.ok(!text.includes('账户余额'), '英文模式不应出现中文 UI 文案')
+  // 打开设置
+  findNode(harness.output, node => node.type === 'button' && collectText(node) === 'Settings').props.onClick()
+  await harness.settle()
+  text = collectText(harness.output)
+  assert.ok(text.includes('Paste AK/SK'), text)
+  assert.ok(text.includes('Test connection'), text)
+  assert.ok(text.includes('Clear'), text)
+  assert.ok(text.includes('Required IAM read-only permissions'), text)
+  assert.ok(findNode(harness.output, node => node.type === 'input' && node.props?.placeholder === 'Paste AK:SK or two lines'), '英文粘贴框占位符')
+  // 测试连接结果（结构化 code → 本地化）
+  findNode(harness.output, node => node.type === 'button' && collectText(node) === 'Test connection').props.onClick()
+  await harness.settle()
+  text = collectText(harness.output)
+  assert.ok(text.includes('Ark permission'), text)
+  assert.ok(text.includes('OK (200)'), text)
+  assert.ok(text.includes('Billing permission'), text)
+  assert.ok(text.includes('403: missing BillingReadOnlyAccess'), text)
+  assert.ok(text.includes('AKLT…1234 (source: env)'), text)
+  assert.ok(!text.includes('正常（200）'), '英文模式测试结果应本地化')
+})
+
+test('locale 自动跟随：document.documentElement.lang / navigator.language；显式 locale 优先', async () => {
+  // navigator.language = en-US，无 html lang → 英文
+  const viaNav = mountClient({ fetchImpl: fetchServing({ ...FULL_PAYLOAD, config: { lowBalanceWarn: 20, locale: 'auto' } }), navLanguage: 'en-US' })
+  await viaNav.mount('volcengine')
+  assert.ok(viaNav.pill().text.includes('5h 78% left'), viaNav.pill().text)
+  // html lang = en-GB 优先于 navigator.language = zh-CN → 英文
+  const viaHtml = mountClient({ fetchImpl: fetchServing({ ...FULL_PAYLOAD, config: { lowBalanceWarn: 20 } }), htmlLang: 'en-GB', navLanguage: 'zh-CN' })
+  await viaHtml.mount('volcengine')
+  assert.ok(viaHtml.pill().text.includes('5h 78% left'), viaHtml.pill().text)
+  // 显式 payload.config.locale = 'zh' 优先于 html lang = en-US → 中文
+  const explicitZh = mountClient({ fetchImpl: fetchServing({ ...FULL_PAYLOAD, config: { lowBalanceWarn: 20, locale: 'zh' } }), htmlLang: 'en-US' })
+  await explicitZh.mount('volcengine')
+  assert.ok(explicitZh.pill().text.includes('5h剩 78%'), explicitZh.pill().text)
+  // 无任何语言信息 → 中文兜底
+  const fallback = mountClient({ fetchImpl: fetchServing(FULL_PAYLOAD) })
+  await fallback.mount('volcengine')
+  assert.ok(fallback.pill().text.includes('5h剩 78%'), fallback.pill().text)
+})
+
+test('会话 token/缓存区块：仅浮层展示，按真实 tokenUsage 字段计算命中率与 token 数', async () => {
+  const tokenUsage = { uncachedInputTokens: 6000, cacheReadTokens: 10000, cacheWriteTokens: 2000, outputTokens: 2100 }
+  const harness = mountClient({ fetchImpl: fetchServing(FULL_PAYLOAD), tokenUsage })
+  await harness.mount('volcengine')
+  // 绝不占用 L1 常驻条
+  assert.ok(!harness.pill().text.includes('本会话'), harness.pill().text)
+  findNode(harness.output, node => node.type === 'button').props.onClick()
+  await harness.settle()
+  const text = collectText(harness.output)
+  // 输入 = 6000 + 10000 + 2000 = 18000 → 18.0k；命中率 = 10000 / 18000 = 55.6%
+  assert.ok(text.includes('本会话 · 缓存命中 55.6% · 输入 18.0k / 输出 2.1k'), text)
+  // 英文
+  const en = mountClient({ fetchImpl: fetchServing({ ...FULL_PAYLOAD, config: { lowBalanceWarn: 20, locale: 'en' } }), tokenUsage })
+  await en.mount('volcengine')
+  findNode(en.output, node => node.type === 'button').props.onClick()
+  await en.settle()
+  assert.ok(collectText(en.output).includes('Session · Cache hit 55.6% · In 18.0k / Out 2.1k'), collectText(en.output))
+})
+
+test('会话用量静默降级：无投影 / 全零 / 无缓存读取时不显示误导性 0% 或 NaN', async () => {
+  const openText = async options => {
+    const harness = mountClient({ fetchImpl: fetchServing(FULL_PAYLOAD), ...options })
+    await harness.mount('volcengine')
+    findNode(harness.output, node => node.type === 'button').props.onClick()
+    await harness.settle()
+    return collectText(harness.output)
+  }
+  // 宿主未暴露 tokenUsage（null）
+  assert.ok(!(await openText({})).includes('本会话'))
+  // 全零（会话尚无用量）
+  assert.ok(!(await openText({ tokenUsage: { uncachedInputTokens: 0, cacheReadTokens: 0, cacheWriteTokens: 0, outputTokens: 0 } })).includes('本会话'))
+  // 非法字段
+  assert.ok(!(await openText({ tokenUsage: { uncachedInputTokens: NaN, cacheReadTokens: 0, cacheWriteTokens: 0, outputTokens: 0 } })).includes('本会话'))
+  // 无缓存读取：不显示误导性的 0%，只显示输入/输出
+  const noCache = await openText({ tokenUsage: { uncachedInputTokens: 500, cacheReadTokens: 0, cacheWriteTokens: 0, outputTokens: 30 } })
+  assert.ok(noCache.includes('本会话 · 输入 500 / 输出 30'), noCache)
+  assert.ok(!noCache.includes('缓存命中'), noCache)
 })

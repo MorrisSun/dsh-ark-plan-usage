@@ -102,8 +102,8 @@ export function recordSample(store, key, used, total, now, resetAt = null) {
   if (used == null) return next
   const list = Array.isArray(next.samples[key]) ? next.samples[key].slice() : []
   const last = list[list.length - 1]
-  // 同值采样在 10 分钟内去重，避免文件频繁增长。
-  if (last && last.used === used && now - last.at < 10 * 60 * 1000) return next
+  // 同值采样在同一重置周期内 10 分钟去重，避免文件频繁增长；跨过重置点（resetAt 变化）的 0 值是新周期起点，不能吞掉。
+  if (last && last.used === used && (last.resetAt ?? null) === (resetAt ?? null) && now - last.at < 10 * 60 * 1000) return next
   list.push({ at: now, used, ...(total != null ? { total } : {}), ...(resetAt ? { resetAt } : {}) })
   const cutoff = now - HISTORY_MAX_AGE_MS
   const pruned = list.filter(sample => sample.at >= cutoff).slice(-HISTORY_MAX_SAMPLES)

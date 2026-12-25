@@ -54,3 +54,19 @@ export function retainStaleBalance(previous, view) {
   if (!previous || code === 'missing-billing-permission' || code === 'invalid-credential') return view
   return { ...previous, stale: true, staleFrom: previous.fetchedAt ?? new Date().toISOString(), error: view.error }
 }
+
+/**
+ * 测试连接单域结果：保留中文 detail 兼容，同时给出结构化 code / status 供前端按当前语言本地化。
+ * code：'OK' | 'MISSING_PERMISSION'（403）| 'INVALID_CREDENTIAL'（401）| 'ERROR'（其余失败）。
+ * @param {Error|null} error callOpenApi 抛出的错误；成功传 null
+ * @param {'ark'|'billing'} scope 检测域
+ */
+export function testOutcome(error, scope) {
+  if (!error) return { ok: true, status: 200, code: 'OK', detail: '正常（200）' }
+  const status = error?.status ?? null
+  if (status === 403) {
+    return { ok: false, status: 403, code: 'MISSING_PERMISSION', detail: `403：缺 ${scope === 'billing' ? 'BillingReadOnlyAccess' : 'ArkReadOnlyAccess'} 权限` }
+  }
+  if (status === 401) return { ok: false, status: 401, code: 'INVALID_CREDENTIAL', detail: '401：AK/SK 无效或已禁用' }
+  return { ok: false, status, code: 'ERROR', detail: `失败：${error?.message ?? error}` }
+}

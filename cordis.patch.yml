@@ -10,3 +10,5 @@
         includeBalance: true
         cacheSeconds: 60
         requestTimeoutMs: 15000
+        lowBalanceWarn: 20
+        locale: auto

@@ -1,7 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { classifyProvider, parsePastedCredentials, maskAccount, CREDENTIAL_ENV_PAIRS, AK_ENV_ALIASES, SK_ENV_ALIASES } from '../credentials.js'
-import { balanceErrorViewOf, withStaleItems, retainStaleBalance, UsageError } from '../errors.js'
+import { balanceErrorViewOf, withStaleItems, retainStaleBalance, testOutcome, UsageError } from '../errors.js'
 
 test('路由识别：官方插件按 accessMode 给标签；llm-pi-ai 按 baseURL 判定', () => {
   assert.deepEqual(classifyProvider('volcengine', { mode: 'agent-plan' }), { volcengine: true, mode: 'agent-plan', tag: 'Agent Plan' })
@@ -139,4 +139,24 @@ test('余额超时：保留上次余额并标 stale；403/401 确定性结论不
   const noPrevious = retainStaleBalance(null, balanceErrorViewOf(new UsageError('TIMEOUT', '超时')))
   assert.equal(noPrevious.error.code, 'TIMEOUT')
   assert.equal(noPrevious.stale, undefined)
+})
+
+test('testOutcome：结构化 code/status 与中文 detail 兼容（OK / MISSING_PERMISSION / INVALID_CREDENTIAL / ERROR）', () => {
+  assert.deepEqual(testOutcome(null, 'ark'), { ok: true, status: 200, code: 'OK', detail: '正常（200）' })
+  const deniedArk = testOutcome(new UsageError('CREDENTIAL', 'AccessDenied', 403), 'ark')
+  assert.equal(deniedArk.ok, false)
+  assert.equal(deniedArk.status, 403)
+  assert.equal(deniedArk.code, 'MISSING_PERMISSION')
+  assert.match(deniedArk.detail, /ArkReadOnlyAccess/)
+  const deniedBilling = testOutcome(new UsageError('CREDENTIAL', 'AccessDenied', 403), 'billing')
+  assert.equal(deniedBilling.code, 'MISSING_PERMISSION')
+  assert.match(deniedBilling.detail, /BillingReadOnlyAccess/)
+  const invalid = testOutcome(new UsageError('CREDENTIAL', 'InvalidAccessKey', 401), 'ark')
+  assert.equal(invalid.code, 'INVALID_CREDENTIAL')
+  assert.equal(invalid.status, 401)
+  assert.match(invalid.detail, /AK\/SK 无效或已禁用/)
+  const timeout = testOutcome(new UsageError('TIMEOUT', '超时', null), 'billing')
+  assert.equal(timeout.code, 'ERROR')
+  assert.equal(timeout.status, null)
+  assert.match(timeout.detail, /失败：超时/)
 })

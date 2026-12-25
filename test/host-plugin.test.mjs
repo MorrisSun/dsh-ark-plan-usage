@@ -348,6 +348,8 @@ test('PayGo 路由：跳过套餐查询，只请求余额', async () => {
     const { payload } = await getPayload(harness, resource, { refresh: true })
     assert.equal(payload.route.mode, 'paygo')
     assert.deepEqual(payload.items, [])
+    // PayGo 无套餐查询：顶层 fetchedAt 优先取余额时间
+    assert.equal(payload.fetchedAt, payload.balance.fetchedAt)
     assert.equal(payload.balance.availableBalance, '64.20')
     const actions = mock.calls.map(url => new URL(url).searchParams.get('Action'))
     assert.deepEqual(actions, ['QueryBalanceAcct'])
@@ -432,9 +434,96 @@ test('lowBalanceWarn 配置随响应透传（默认 20，可改）', async () =>
     const { resource } = await applyOnce(harness)
     const first = await getPayload(harness, resource, { refresh: true })
     assert.equal(first.payload.config.lowBalanceWarn, 20)
+    assert.equal(first.payload.config.locale, 'auto')
     harness.config.lowBalanceWarn = 5
+    harness.config.locale = 'en'
     const second = await getPayload(harness, resource, { refresh: true })
     assert.equal(second.payload.config.lowBalanceWarn, 5)
+    assert.equal(second.payload.config.locale, 'en')
+    harness.config.locale = 'xx' // 非法值规范化为 auto
+    const third = await getPayload(harness, resource, { refresh: true })
+    assert.equal(third.payload.config.locale, 'auto')
+  } finally {
+    globalThis.fetch = originalFetch
+  }
+})
+
+test('inFlight 按签名隔离：运行期切换 region 不复用旧参数的在途请求', async () => {
+  const originalFetch = globalThis.fetch
+  const calls = []
+  globalThis.fetch = async url => {
+    calls.push(String(url))
+    await new Promise(resolve => setTimeout(resolve, 20))
+    const action = new URL(String(url)).searchParams.get('Action')
+    const result = action === 'GetAFPUsage' ? AFP_RESULT : action === 'GetCodingPlanUsage' ? CODING_RESULT : BALANCE_RESULT
+    return { ok: true, status: 200, text: async () => JSON.stringify({ Result: result }) }
+  }
+  try {
+    const harness = createHarness({ env: { ARK_ACCESS_KEY_ID: 'AKLTaaaaaaaa1234', ARK_ACCESS_KEY_SECRET: 'sk-1' } })
+    const { resource } = await applyOnce(harness)
+    const firstPromise = getPayload(harness, resource, { refresh: true }) // region = cn-beijing
+    await new Promise(resolve => setTimeout(resolve, 5)) // 让首请求进入上游在途
+    harness.config.region = 'cn-shanghai' // 运行期切换 region
+    const secondPromise = getPayload(harness, resource, { refresh: true })
+    const [a, b] = await Promise.all([firstPromise, secondPromise])
+    // 两次请求各自发起：agent-plan×2 + coding-plan×2 + balance×2 = 6 次（若误复用旧在途只会 3 次）
+    assert.equal(calls.length, 6, calls.join(' | '))
+    assert.equal(a.payload.items[0].error, undefined)
+    assert.equal(b.payload.items[0].error, undefined)
+  } finally {
+    globalThis.fetch = originalFetch
+  }
+})
+
+test('runTest 结构化结果：403 → MISSING_PERMISSION，401 → INVALID_CREDENTIAL，成功 → OK（保留中文 detail）', async () => {
+  const mock = createFetchMock()
+  const originalFetch = globalThis.fetch
+  globalThis.fetch = mock.fetch
+  try {
+    const harness = createHarness({ env: { ARK_ACCESS_KEY_ID: 'AKLTaaaaaaaa1234', ARK_ACCESS_KEY_SECRET: 'sk-1' } })
+    const { resource } = await applyOnce(harness)
+    const testRoute = harness.routes.find(def => def.path === '/api/ark-plan-usage/test').resource
+    const callTest = async () => (await testRoute({ method: 'GET', url: 'http://127.0.0.1/api/ark-plan-usage/test', headers: {} })).json()
+
+    mock.mode = { status: 403, code: 'AccessDenied', message: 'denied' }
+    let body = await callTest()
+    assert.equal(body.ark.code, 'MISSING_PERMISSION')
+    assert.equal(body.ark.status, 403)
+    assert.match(body.ark.detail, /ArkReadOnlyAccess/)
+    assert.equal(body.billing.code, 'MISSING_PERMISSION')
+    assert.match(body.billing.detail, /BillingReadOnlyAccess/)
+
+    mock.mode = { status: 401, code: 'InvalidAccessKey', message: 'invalid' }
+    body = await callTest()
+    assert.equal(body.ark.code, 'INVALID_CREDENTIAL')
+    assert.equal(body.ark.status, 401)
+    assert.equal(body.billing.code, 'INVALID_CREDENTIAL')
+
+    mock.mode = 'ok'
+    body = await callTest()
+    assert.equal(body.ark.code, 'OK')
+    assert.equal(body.ark.status, 200)
+    assert.equal(body.billing.code, 'OK')
+    assert.equal(body.billing.status, 200)
+    assert.equal(body.ark.detail, '正常（200）')
+  } finally {
+    globalThis.fetch = originalFetch
+  }
+})
+
+test('fetchedAt：非 PayGo 路由取 Plan / Balance 中较新的时间（余额更晚完成时取余额时间）', async () => {
+  const originalFetch = globalThis.fetch
+  globalThis.fetch = async url => {
+    const action = new URL(String(url)).searchParams.get('Action')
+    if (action === 'QueryBalanceAcct') await new Promise(resolve => setTimeout(resolve, 25))
+    const result = action === 'GetAFPUsage' ? AFP_RESULT : action === 'GetCodingPlanUsage' ? CODING_RESULT : BALANCE_RESULT
+    return { ok: true, status: 200, text: async () => JSON.stringify({ Result: result }) }
+  }
+  try {
+    const harness = createHarness({ env: { ARK_ACCESS_KEY_ID: 'AKLTaaaaaaaa1234', ARK_ACCESS_KEY_SECRET: 'sk-1' } })
+    const { resource } = await applyOnce(harness)
+    const { payload } = await getPayload(harness, resource, { refresh: true })
+    assert.equal(payload.fetchedAt, payload.balance.fetchedAt)
   } finally {
     globalThis.fetch = originalFetch
   }

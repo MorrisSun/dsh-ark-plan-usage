@@ -4,6 +4,24 @@
 
 （暂无）
 
+## [1.2.0] - 2026-12-25
+
+### Fixed
+- 后台切回前台改用 `load(false)`（移除硬编码 60s 判断与 `load(true)`）：由 Host 按用户配置的 `cacheSeconds` 决定命中缓存或重新拉取。
+- `recordSample` 的 10 分钟同值去重加入 `resetAt` 周期比较：跨重置周期的起始 `0` 样本不再被上一周期末尾的 `0` 吞掉（旧快照无 `resetAt` 仍按 null 等价）。
+- L1 余额红态与 `availableBalance` 解耦：仅 `arrearsBalance > 0`（缺 `availableBalance`）时同样标红。
+- 单飞 key 改用 `accountSig` / `balanceSig`：运行期切换 `region` / `openApiHost` 不再误复用旧参数的在途 Promise；顶层 `fetchedAt` 在 PayGo 路由取 `balance.fetchedAt`，其它路由取 Plan 与 Balance 中较新者。
+- `cordis.patch.yml` 补齐 `lowBalanceWarn: 20` 与 `locale: auto`，与 `Config` 对齐；`release.test.mjs` 新增 config 键集合同步校验。
+
+### Added
+- 轻量双语 UI（`zh` / `en`）：`Config.locale`（`auto` / `zh` / `en`，非法值规范化为 `auto`）；语言解析优先级 `payload.config.locale` → `document.documentElement.lang` → `navigator.language`（`zh` 开头中文，其余英文）；数字格式随语言（`zh-CN` / `en-US`）；`client.js` 按「i18n 字典 → 格式化纯函数 → view-model 归约 → React 渲染」四层分区，单文件零构建。
+- `runTest` 结构化结果：`ark` / `billing` 每域保留中文 `detail` 兼容并补充 `code`（`OK` / `MISSING_PERMISSION` / `INVALID_CREDENTIAL` / `ERROR`）与 `status`；客户端按语言本地化渲染（`testOutcome` 纯函数在 `errors.js`）。
+- 会话级信息（仅浮层展开时、余额区块之后）：读取 DSH 宿主 `tokenUsage` 会话投影（`uncachedInputTokens` / `outputTokens` / `cacheReadTokens` / `cacheWriteTokens`），显示「本会话 · 缓存命中 X% · 输入 18.4k / 输出 2.1k」；无缓存读取或总输入为 0 时省略命中率；无投影或无数据时静默不渲染（`sessionUsageView` / `sessionUsageLine` 纯函数）。
+
+### Changed
+- `/api/ark-plan-usage` 的 `config` 透传 `{ lowBalanceWarn, locale }`；README 中英文补充 `locale` 配置项、双语 UI 与会话级信息展示说明，移除「仅中文 UI」限制。
+- 测试 77 → 89 项：切回前台走 `load(false)`、`recordSample` 跨周期同值 0、仅欠费标红、单飞签名隔离、PayGo `fetchedAt`、英文 `locale` 与自动跟随 `en-US` 的完整渲染、会话用量视图归约与静默降级、`testOutcome`、`cordis.patch.yml` 配置键同步等。
+
 ## [1.1.0] - 2026-12-25
 
 ### Added

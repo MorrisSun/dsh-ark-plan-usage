@@ -164,3 +164,25 @@ test('边界：最新样本跨度不足 5 分钟时，向前找更早的合格�
   assert.equal(pace.basis, 'window-delta')
   assert.ok(Math.abs(pace.ratePerHour - (60 / (29.5 / 60))) < 0.01, `rate ${pace.ratePerHour}`)
 })
+
+test('recordSample：跨重置周期同值 0 不误去重（周期不同即新增采样）；无 resetAt 的旧式样本仍按同值去重', () => {
+  const t = 1_800_000_000_000
+  const R1 = '2026-12-18T14:00:00Z'
+  const R2 = '2026-12-18T19:00:00Z'
+  let s = recordSample({ version: 1, samples: {} }, 'agent-plan:5h', 0, 2000, t, R1)
+  // 同周期、同值、10 分钟内 → 去重（返回原样内容）
+  const same = recordSample(s, 'agent-plan:5h', 0, 2000, t + 60000, R1)
+  assert.equal(JSON.stringify(same), JSON.stringify(s))
+  // 跨过重置点（resetAt 变化）同一值 0 → 必须新增，不被旧周期末尾的 0 吞掉
+  s = recordSample(same, 'agent-plan:5h', 0, 2000, t + 120000, R2)
+  assert.equal(s.samples['agent-plan:5h'].length, 2)
+  assert.equal(s.samples['agent-plan:5h'][1].resetAt, R2)
+  assert.equal(s.samples['agent-plan:5h'][0].resetAt, R1)
+  // 旧式样本（无 resetAt）：null 等价，同值仍去重
+  const legacy = recordSample({ version: 1, samples: {} }, 'k', 5, 10, t)
+  const legacySame = recordSample(legacy, 'k', 5, 10, t + 1000)
+  assert.equal(legacySame.samples.k.length, 1)
+  // resetAt 有无不同 → 视为不同周期，不误去重
+  const withPeriod = recordSample(legacy, 'k', 5, 10, t + 1000, R1)
+  assert.equal(withPeriod.samples.k.length, 2)
+})

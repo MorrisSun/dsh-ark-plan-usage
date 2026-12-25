@@ -96,3 +96,24 @@ test('市场索引：JSON 合法、结构与版本一致，内联图标与 icon.
   const decoded = Buffer.from(plugin.icon.slice('data:image/svg+xml;base64,'.length), 'base64').toString('utf8')
   assert.equal(decoded, read('icon.svg'))
 })
+
+test('配置一致性：cordis.patch.yml 的 config 键集合与 index.js Config 声明同步（排除可选为空的 snapshotFile）', () => {
+  const source = read('index.js')
+  const block = source.match(/export const Config = z\.object\(\{([\s\S]*?)\n\}\)/)
+  assert.ok(block, '应能定位 Config 声明')
+  const declared = [...block[1].matchAll(/^ {2}([A-Za-z0-9_]+):/gm)].map(match => match[1])
+  assert.ok(declared.length >= 8, 'Config 键解析失败：' + declared.join(','))
+  const lines = read('cordis.patch.yml').split(/\r?\n/)
+  const cfgIndex = lines.findIndex(line => /^\s+config:\s*$/.test(line))
+  assert.ok(cfgIndex >= 0, 'cordis.patch.yml 应包含 config 块')
+  const patchKeys = []
+  for (let i = cfgIndex + 1; i < lines.length; i++) {
+    const line = lines[i]
+    if (!/^\s/.test(line)) break
+    const match = line.match(/^ {8}([A-Za-z0-9_]+):/)
+    if (match) patchKeys.push(match[1])
+  }
+  const expected = declared.filter(key => key !== 'snapshotFile').sort()
+  assert.deepEqual([...patchKeys].sort(), expected, 'cordis.patch.yml 的 config 键应与 Config 声明同步')
+  for (const key of patchKeys) assert.ok(declared.includes(key), `patch 含未声明键 ${key}`)
+})

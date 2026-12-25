@@ -6,7 +6,7 @@ import z from '@deepseek-ai/schemastery'
 import { signRequest } from './sign.js'
 import { parseResult, parseBalance } from './usage.js'
 import { paceOf } from './pace.js'
-import { UsageError, authishCode, balanceErrorViewOf, withStaleItems, retainStaleBalance } from './errors.js'
+import { UsageError, authishCode, balanceErrorViewOf, withStaleItems, retainStaleBalance, testOutcome } from './errors.js'
 import { defaultSnapshotFile, loadSnapshots, recordAndSave } from './snapshot-store.js'
 import { classifyProvider, maskAccount, CREDENTIAL_ENV_PAIRS } from './credentials.js'
 
@@ -23,6 +23,7 @@ export const Config = z.object({
   cacheSeconds: z.number().min(10).max(3600).default(60),
   requestTimeoutMs: z.number().min(1000).max(60000).default(15000),
   lowBalanceWarn: z.number().min(0).default(20).volatile(),
+  locale: z.string().default('auto').volatile(), // 'auto' | 'zh' | 'en'（读配置时规范化）
   snapshotFile: z.string().default(''),
 })
 
@@ -128,7 +129,8 @@ export async function apply(ctx, config) {
     if (!refresh && cached && cached.signature === accountSig && Date.now() - cached.at < Math.max(10, cfg.cacheSeconds) * 1000) {
       return Promise.resolve(cached.payload)
     }
-    const existing = inFlightPlan.get(cacheKey)
+    // 单飞按完整签名（含 region / openApiHost / route.mode）隔离：运行期切换配置不会误复用旧参数的在途请求
+    const existing = inFlightPlan.get(accountSig)
     if (existing) return existing
     const promise = (async () => {
       let items = await buildPlanItems(cfg, cred, route)
@@ -146,9 +148,9 @@ export async function apply(ctx, config) {
       }
       return planState
     })()
-    inFlightPlan.set(cacheKey, promise)
+    inFlightPlan.set(accountSig, promise)
     promise.catch(() => { /* 单飞引用的兜底拒绝处理；真实调用方仍会收到拒绝 */ })
-    promise.finally(() => inFlightPlan.delete(cacheKey))
+    promise.finally(() => inFlightPlan.delete(accountSig))
     return promise
   }
 
@@ -158,7 +160,8 @@ export async function apply(ctx, config) {
     if (!refresh && cached && cached.signature === balanceSig && Date.now() - cached.at < Math.max(10, cfg.cacheSeconds) * 1000) {
       return Promise.resolve(cached.payload)
     }
-    const existing = inFlightBalance.get(accountKey)
+    // 单飞按 balanceSig（accountKey + region + openApiHost）隔离，切换控制面主机时不会误复用旧在途请求
+    const existing = inFlightBalance.get(balanceSig)
     if (existing) return existing
     const promise = (async () => {
       try {
@@ -171,9 +174,9 @@ export async function apply(ctx, config) {
         return retainStaleBalance(lastGood.get(accountKey)?.balance, balanceErrorViewOf(error))
       }
     })()
-    inFlightBalance.set(accountKey, promise)
+    inFlightBalance.set(balanceSig, promise)
     promise.catch(() => { /* 同上：兜底拒绝处理 */ })
-    promise.finally(() => inFlightBalance.delete(accountKey))
+    promise.finally(() => inFlightBalance.delete(balanceSig))
     return promise
   }
 
@@ -192,6 +195,7 @@ export async function apply(ctx, config) {
     cacheSeconds: read(config.cacheSeconds) ?? 60,
     requestTimeoutMs: read(config.requestTimeoutMs) ?? 15000,
     lowBalanceWarn: read(config.lowBalanceWarn) ?? 20,
+    locale: ['zh', 'en'].includes(read(config.locale)) ? read(config.locale) : 'auto',
   })
 
   /** 官方插件的接入模式（paygo / agent-plan / coding-plan），读不到时为 null。 */
@@ -304,7 +308,7 @@ export async function apply(ctx, config) {
         code: 'MISSING_CREDENTIALS',
         route: { provider, ...route },
         refs,
-        config: { lowBalanceWarn: cfg.lowBalanceWarn },
+        config: { lowBalanceWarn: cfg.lowBalanceWarn, locale: cfg.locale },
       message: '未配置 AK/SK。可在设置中填写，或配置环境变量（ARK_ACCESS_KEY_ID / ARK_ACCESS_KEY_SECRET 等）。',
       }
     }
@@ -329,13 +333,25 @@ export async function apply(ctx, config) {
       return { ...item, windows }
     })
 
+    // 顶层 fetchedAt：PayGo（无套餐查询）优先取余额时间；其它路由取 Plan / Balance 两者中较新的时间。
+    const planFetchedAt = planState?.fetchedAt
+    const balanceFetchedAt = balance?.fetchedAt
+    const newer = (...stamps) => {
+      const valid = stamps.filter(stamp => typeof stamp === 'string' && Number.isFinite(Date.parse(stamp)))
+      valid.sort((a, b) => Date.parse(a) - Date.parse(b))
+      return valid[valid.length - 1]
+    }
+    const fetchedAt = route.mode === 'paygo'
+      ? (balanceFetchedAt ?? planFetchedAt ?? new Date().toISOString())
+      : (newer(planFetchedAt, balanceFetchedAt) ?? new Date().toISOString())
+
     return {
       ok: true,
-      fetchedAt: planState?.fetchedAt ?? new Date().toISOString(),
+      fetchedAt,
       route: { provider, ...route },
       account,
       refs,
-      config: { lowBalanceWarn: cfg.lowBalanceWarn },
+      config: { lowBalanceWarn: cfg.lowBalanceWarn, locale: cfg.locale },
       balance: balance ?? undefined,
       items,
     }
@@ -347,24 +363,12 @@ export async function apply(ctx, config) {
     const cred = await resolveCredentials(cfg)
     if (!cred) return { ok: false, code: 'MISSING_CREDENTIALS', message: '未发现可用 AK/SK。' }
     const result = { ok: true, account: maskAccount(cred.accessKeyId), source: cred.source, ark: null, billing: null }
-    // 两域并行探测，互不阻塞。
+    // 两域并行探测，互不阻塞；每域返回结构化 { ok, code, status, detail }（detail 保留中文兼容，code/status 供前端本地化）。
     const [ark, billing] = await Promise.all([
-      (async () => {
-        try {
-          await callOpenApi({ host: cfg.openApiHost, region: cfg.region, action: 'GetAFPUsage', accessKeyId: cred.accessKeyId, secretKey: cred.secretKey, timeoutMs: cfg.requestTimeoutMs })
-          return { ok: true, detail: '正常（200）' }
-        } catch (error) {
-          return { ok: false, status: error?.status, detail: error?.status === 403 ? '403：缺 ArkReadOnlyAccess 权限' : error?.status === 401 ? '401：AK/SK 无效或已禁用' : `失败：${error?.message ?? error}` }
-        }
-      })(),
-      (async () => {
-        try {
-          await callOpenApi({ host: cfg.openApiHost, region: cfg.region, service: 'billing', version: '2022-01-01', action: 'QueryBalanceAcct', accessKeyId: cred.accessKeyId, secretKey: cred.secretKey, timeoutMs: cfg.requestTimeoutMs })
-          return { ok: true, detail: '正常（200）' }
-        } catch (error) {
-          return { ok: false, status: error?.status, detail: error?.status === 403 ? '403：缺 BillingReadOnlyAccess 权限' : error?.status === 401 ? '401：AK/SK 无效或已禁用' : `失败：${error?.message ?? error}` }
-        }
-      })(),
+      callOpenApi({ host: cfg.openApiHost, region: cfg.region, action: 'GetAFPUsage', accessKeyId: cred.accessKeyId, secretKey: cred.secretKey, timeoutMs: cfg.requestTimeoutMs })
+        .then(() => testOutcome(null, 'ark'), error => testOutcome(error, 'ark')),
+      callOpenApi({ host: cfg.openApiHost, region: cfg.region, service: 'billing', version: '2022-01-01', action: 'QueryBalanceAcct', accessKeyId: cred.accessKeyId, secretKey: cred.secretKey, timeoutMs: cfg.requestTimeoutMs })
+        .then(() => testOutcome(null, 'billing'), error => testOutcome(error, 'billing')),
     ])
     result.ark = ark
     result.billing = billing

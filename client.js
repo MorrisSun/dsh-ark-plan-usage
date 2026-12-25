@@ -1,5 +1,7 @@
 // 火山方舟助手 — Client half。与 DSH 原生统计 pill 同款交互：无边框 pill + 触发点上方锚定浮层（portal 到 body）。
-// 样式只用 DSH 主题变量（自动适配明/暗主题），数字统一 tabular-nums。
+// 单文件零构建，内部按四层分区：
+//   1) i18n 字典与语言解析 → 2) 格式化纯函数 → 3) 视图状态归约（view-model） → 4) React 渲染。
+// 样式只用 DSH 主题变量（--dsw-* / --dsh-*，自动适配明/暗主题），数字统一 tabular-nums。
 window.__ModuleLoader__.load({
   id: 'dsh-ark-plan-usage',
   factory(require) {
@@ -8,7 +10,163 @@ window.__ModuleLoader__.load({
     const h = React.createElement
     const { useCallback, useEffect, useId, useRef, useState } = React
 
-    const WINDOW_LABELS = { '5h': '5h', daily: '今日', weekly: '近1周', monthly: '近1月', session: '5h' }
+    /* ═══════════════ 1. i18n 字典与语言解析 ═══════════════ */
+    const I18N = {
+      zh: {
+        numLocale: 'zh-CN',
+        app: '火山方舟助手',
+        loading: '加载中…', failed: '请求失败', missing: '未配置 AK/SK', authFailed: '鉴权失效', depleted: '窗口额度已耗尽', noData: '暂无数据',
+        refreshed: '已刷新',
+        planLeft: (label, pct) => `${label}剩 ${pct}%`,
+        resetLeft: dur => `${dur}重置`,
+        balancePill: amount => `余额 ${amount}`,
+        balanceNoBilling: '余额·缺账单权限',
+        updated: time => `更新 ${time}`,
+        tagVolc: '火山方舟',
+        windowLabels: { '5h': '5h', daily: '今日', weekly: '近1周', monthly: '近1月', session: '5h' },
+        dailyExhaustedSuffix: ' · 日限额已用尽',
+        dailyLeft: (left, quota, reset) => `日限额剩 ${left} / ${quota}${reset}`,
+        resetAfter: dur => ` · ${dur} 后重置`,
+        monthRemaining: (label, pct) => `${label}余 ${pct}%`,
+        noWindows: '没有返回额度窗口',
+        fallbackNote: '未订阅 Coding Plan，显示 Agent Plan 额度',
+        staleNote: time => `更新失败，显示 ${time} 的快照`,
+        paceWarning: (label, dur) => `${label}按当前配速 ${dur} 后耗尽，早于重置`,
+        afpLeft: (left, total) => `剩 ${left} / ${total} AFP`,
+        usedLeft: (used, remaining) => `已用 ${used}${remaining != null ? ` · 剩 ${remaining}` : ''}`,
+        resetSub: (dur, time) => `${dur} 后重置${time ? ` · ${time}` : ''}`,
+        balance: '账户余额',
+        available: amount => `可用 ${amount}`,
+        missingBilling: '缺少账单只读权限（BillingReadOnlyAccess）',
+        cash: '现金余额', frozen: '冻结金额', arrears: '欠费金额', credit: '信控额度',
+        noBalanceRows: '未返回余额明细',
+        sessionPrefix: '本会话 · ',
+        cacheHit: pct => `缓存命中 ${pct}%`,
+        inputTokens: value => `输入 ${value}`,
+        outputTokens: value => `输出 ${value}`,
+        settingsNote: '优先使用此处保存的密钥；未配置时读取环境变量（ARK_ACCESS_KEY_ID / ARK_ACCESS_KEY_SECRET）。勿填推理 API Key（ark- 开头）。',
+        pasteLabel: '粘贴 AK/SK',
+        pastePlaceholder: 'AK:SK 或分两行粘贴',
+        save: '保存', saving: '保存中…',
+        test: '测试连接', clear: '清除',
+        hintUnsaved: '「测试连接」检测的是已保存的凭据：输入框中的修改尚未保存，先点「保存」再测试。',
+        hintSaved: '「测试连接」检测的是已保存的凭据（DSH 凭据库或环境变量）。',
+        account: '当前账号',
+        sourceSuffix: source => `（来源 ${source}）`,
+        arkPermission: '方舟权限',
+        billingPermission: '账单权限',
+        iamSummary: '所需 IAM 只读权限',
+        iamHint: '建议使用 IAM 子账号，仅授予 ArkReadOnlyAccess（套餐）与 BillingReadOnlyAccess（余额）。火山引擎控制台 → IAM · 用户与角色 → 新建/进入子用户 → 创建 AccessKey；Secret 仅创建时完整显示。',
+        needOne: '请至少填写一项',
+        identified: '已识别 AK/SK，请点击「保存」',
+        savedNotice: '已保存，正在刷新…',
+        saveFailed: msg => `保存失败：${msg}`,
+        clearedNotice: '已清除，正在刷新…',
+        clearFailed: msg => `清除失败：${msg}`,
+        tooFast: '刷新太快，请 15 秒后再试',
+        requestFailed: err => `请求失败：${err}`,
+        missingNote: '未配置 AK/SK。',
+        requestFailedShort: '请求失败',
+        accountFooter: label => `当前账号：${label}`,
+        notSet: '未配置',
+        refresh: '刷新', refreshing: '刷新中…',
+        settings: '设置', hideSettings: '收起设置',
+        dailyDotAria: 'Agent Plan 日限额已用尽',
+        testOk: '正常（200）',
+        testMissingArk: '403：缺 ArkReadOnlyAccess 权限',
+        testMissingBilling: '403：缺 BillingReadOnlyAccess 权限',
+        testInvalid: '401：AK/SK 无效或已禁用',
+        testError: status => status ? `失败（HTTP ${status}）` : '失败',
+        testNoCreds: '未发现可用 AK/SK。',
+        credInvalid: 'AK/SK 无效或已禁用',
+        credUnavailable: '凭据服务不可用（remote.credentials 未挂载）',
+      },
+      en: {
+        numLocale: 'en-US',
+        app: 'Ark helper',
+        loading: 'loading…', failed: 'request failed', missing: 'AK/SK not configured', authFailed: 'auth failed', depleted: 'quota exhausted', noData: 'no data',
+        refreshed: 'refreshed',
+        planLeft: (label, pct) => `${label} ${pct}% left`,
+        resetLeft: dur => `${dur} reset`,
+        balancePill: amount => `Bal ${amount}`,
+        balanceNoBilling: 'Bal · no billing access',
+        updated: time => `Updated ${time}`,
+        tagVolc: 'Volcengine Ark',
+        windowLabels: { '5h': '5h', daily: 'Today', weekly: '7d', monthly: '30d', session: '5h' },
+        dailyExhaustedSuffix: ' · daily limit used up',
+        dailyLeft: (left, quota, reset) => `Daily left ${left} / ${quota}${reset}`,
+        resetAfter: dur => ` · ${dur} reset`,
+        monthRemaining: (label, pct) => `${label} ${pct}% left`,
+        noWindows: 'No quota windows returned',
+        fallbackNote: 'Coding Plan not subscribed — showing Agent Plan quota',
+        staleNote: time => `Update failed — showing snapshot from ${time}`,
+        paceWarning: (label, dur) => `${label} runs out in ${dur} at current pace, before reset`,
+        afpLeft: (left, total) => `${left} / ${total} AFP left`,
+        usedLeft: (used, remaining) => `Used ${used}${remaining != null ? ` · ${remaining} left` : ''}`,
+        resetSub: (dur, time) => `${dur} reset${time ? ` · ${time}` : ''}`,
+        balance: 'Balance',
+        available: amount => `Avail ${amount}`,
+        missingBilling: 'Missing billing read permission (BillingReadOnlyAccess)',
+        cash: 'Cash', frozen: 'Frozen', arrears: 'Arrears', credit: 'Credit limit',
+        noBalanceRows: 'No balance details returned',
+        sessionPrefix: 'Session · ',
+        cacheHit: pct => `Cache hit ${pct}%`,
+        inputTokens: value => `In ${value}`,
+        outputTokens: value => `Out ${value}`,
+        settingsNote: 'Stored keys are tried first; otherwise environment variables (ARK_ACCESS_KEY_ID / ARK_ACCESS_KEY_SECRET). Do not use an inference API key (starts with ark-).',
+        pasteLabel: 'Paste AK/SK',
+        pastePlaceholder: 'Paste AK:SK or two lines',
+        save: 'Save', saving: 'Saving…',
+        test: 'Test connection', clear: 'Clear',
+        hintUnsaved: '"Test connection" checks the saved credentials — your edits are not saved yet. Click Save first.',
+        hintSaved: '"Test connection" checks the saved credentials (DSH credential store or environment variables).',
+        account: 'Account',
+        sourceSuffix: source => ` (source: ${source})`,
+        arkPermission: 'Ark permission',
+        billingPermission: 'Billing permission',
+        iamSummary: 'Required IAM read-only permissions',
+        iamHint: 'Use an IAM sub-user with only ArkReadOnlyAccess (quota) and BillingReadOnlyAccess (balance). Volcengine console → IAM · Users & Roles → create/open sub-user → create AccessKey; the Secret is shown only once.',
+        needOne: 'Fill in at least one field',
+        identified: 'AK/SK recognized — click Save',
+        savedNotice: 'Saved — refreshing…',
+        saveFailed: msg => `Save failed: ${msg}`,
+        clearedNotice: 'Cleared — refreshing…',
+        clearFailed: msg => `Clear failed: ${msg}`,
+        tooFast: 'Too fast — try again in 15 s',
+        requestFailed: err => `Request failed: ${err}`,
+        missingNote: 'AK/SK not configured.',
+        requestFailedShort: 'Request failed',
+        accountFooter: label => `Account: ${label}`,
+        notSet: 'Not set',
+        refresh: 'Refresh', refreshing: 'Refreshing…',
+        settings: 'Settings', hideSettings: 'Hide settings',
+        dailyDotAria: 'Agent Plan daily limit used up',
+        testOk: 'OK (200)',
+        testMissingArk: '403: missing ArkReadOnlyAccess',
+        testMissingBilling: '403: missing BillingReadOnlyAccess',
+        testInvalid: '401: invalid or disabled AK/SK',
+        testError: status => status ? `Failed (HTTP ${status})` : 'Failed',
+        testNoCreds: 'No usable AK/SK found.',
+        credInvalid: 'Invalid or disabled AK/SK',
+        credUnavailable: 'Credential service unavailable (remote.credentials not mounted)',
+      },
+    }
+
+    /**
+     * 语言解析优先级：payload.config.locale（非 auto）→ document.documentElement.lang → navigator.language。
+     * 以 zh 开头用中文，其余一律英文；三处都缺失时兜底中文（向后兼容）。
+     */
+    function resolveLang(payload, doc, nav) {
+      const configured = payload?.config?.locale
+      if (configured === 'zh' || configured === 'en') return configured
+      const html = typeof doc?.documentElement?.lang === 'string' ? doc.documentElement.lang.trim() : ''
+      if (html) return html.toLowerCase().startsWith('zh') ? 'zh' : 'en'
+      const navLang = typeof nav?.language === 'string' ? nav.language.trim() : ''
+      if (navLang) return navLang.toLowerCase().startsWith('zh') ? 'zh' : 'en'
+      return 'zh'
+    }
+
+    /* ═══════════════ 2. 格式化纯函数 ═══════════════ */
     const WINDOW_ORDER = { '5h': 0, weekly: 1, monthly: 2 }
     const DEFAULT_REFS = { accessKeyId: 'ARK_ACCESS_KEY_ID', accessKeySecret: 'ARK_ACCESS_KEY_SECRET' }
     const CURRENCY_SYMBOLS = { CNY: '¥', USD: '$', EUR: '€', GBP: '£', JPY: 'JP¥', KRW: '₩', HKD: 'HK$', TWD: 'NT$', SGD: 'S$', CAD: 'C$', AUD: 'A$' }
@@ -30,19 +188,19 @@ window.__ModuleLoader__.load({
 
     const remainingOf = percent => percent == null ? null : Math.max(0, Math.min(100, 100 - percent))
     const fmtPercent = percent => percent == null ? '—' : `${Math.round(percent * 10) / 10}%`
-    const fmtNumber = value => value == null ? '—' : Intl.NumberFormat('zh-CN', { maximumFractionDigits: 2 }).format(value)
-    const money = (value, currency) => {
+    const fmtNumber = (value, L) => value == null ? '—' : Intl.NumberFormat(L?.numLocale ?? 'zh-CN', { maximumFractionDigits: 2 }).format(value)
+    const money = (value, currency, L) => {
       const n = Number(value)
       if (!Number.isFinite(n)) return String(value)
-      const amount = n.toLocaleString('zh-CN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })
+      const amount = n.toLocaleString(L?.numLocale ?? 'zh-CN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })
       const code = String(currency ?? '').trim()
       const symbol = CURRENCY_SYMBOLS[code.toUpperCase()]
       return symbol ? symbol + amount : code ? `${code} ${amount}` : amount
     }
-    /** 紧凑倒计时：2h15m / 3d4h / 已过期。 */
-    const fmtDuration = ms => {
+    /** 紧凑倒计时：2h15m / 3d4h；ms<=0 显示「已刷新 / refreshed」（等待自动补刷的过渡态）。 */
+    const fmtDuration = (ms, L) => {
       if (ms == null || !Number.isFinite(ms)) return null
-      if (ms <= 0) return '已刷新'
+      if (ms <= 0) return L?.refreshed ?? '已刷新'
       const minutes = Math.floor(ms / 60000)
       if (minutes < 60) return `${minutes}m`
       const hours = Math.floor(minutes / 60)
@@ -62,6 +220,13 @@ window.__ModuleLoader__.load({
       if (Number.isNaN(date.getTime())) return null
       const pad = n => String(n).padStart(2, '0')
       return `${pad(date.getMonth() + 1)}-${pad(date.getDate())} ${pad(date.getHours())}:${pad(date.getMinutes())}`
+    }
+    /** 紧凑 token 数：18.4k / 2.1k / 1.2M。 */
+    const fmtTokens = value => {
+      if (!Number.isFinite(value)) return '—'
+      if (value >= 1e6) return `${(value / 1e6).toFixed(1)}M`
+      if (value >= 1000) return `${(value / 1000).toFixed(1)}k`
+      return String(Math.round(value))
     }
     const titleCase = value => typeof value === 'string' && value ? value.charAt(0).toUpperCase() + value.slice(1) : value
     /** 以 resetAt 计算实时倒计时（跨 tick 更新）；没有 resetAt 时退回宿主随包下发的 resetInMs。 */
@@ -103,7 +268,125 @@ window.__ModuleLoader__.load({
       return windows[0]
     }
 
-    /** 14px 线性仪表图标（currentColor），与原生 ActivityPill 的 gauge-outline 同一图形。 */
+    /** 测试连接结果本地化：优先用结构化 code + status，缺字段时回退宿主中文 detail。 */
+    function testDetail(outcome, scope, L) {
+      if (!outcome) return ''
+      switch (outcome.code) {
+        case 'OK': return L.testOk
+        case 'MISSING_PERMISSION': return scope === 'billing' ? L.testMissingBilling : L.testMissingArk
+        case 'INVALID_CREDENTIAL': return L.testInvalid
+        case 'ERROR': return L.testError(outcome.status)
+        default: return outcome.detail ?? ''
+      }
+    }
+    function testMessage(result, L) {
+      if (result?.code === 'MISSING_CREDENTIALS') return L.testNoCreds
+      return result?.message ?? L.requestFailedShort
+    }
+    /** 宿主错误（可能只有中文 message）按已知 code 本地化，其余回退 message 兜底。 */
+    function localizedError(error, L) {
+      if (!error) return ''
+      if (L === I18N.zh) return error.message ?? ''
+      if (error.code === 'CREDENTIAL' || error.code === 'invalid-credential') return L.credInvalid
+      if (error.code === 'missing-billing-permission') return L.missingBilling
+      return error.message ?? ''
+    }
+
+    /* ═══════════════ 3. 视图状态归约（view-model，纯函数） ═══════════════ */
+
+    /**
+     * 会话级 token 用量投影（宿主 tokenUsage）→ 视图模型；无数据/无正数时返回 null（静默降级）。
+     * 真实字段：{ uncachedInputTokens, outputTokens, cacheReadTokens, cacheWriteTokens }（互斥桶，整会话累计）。
+     */
+    function sessionUsageView(usage) {
+      if (!usage || typeof usage !== 'object') return null
+      const uncached = Number(usage.uncachedInputTokens)
+      const cacheRead = Number(usage.cacheReadTokens)
+      const cacheWrite = Number(usage.cacheWriteTokens)
+      const output = Number(usage.outputTokens)
+      if (![uncached, cacheRead, cacheWrite, output].every(Number.isFinite)) return null
+      const inputTokens = uncached + cacheRead + cacheWrite
+      if (inputTokens <= 0 && output <= 0) return null
+      // 命中率分母是 prompt 侧三个互斥桶之和；无缓存读取或总输入为 0 时不显示误导性的 0%
+      const cacheHitPercent = cacheRead > 0 && inputTokens > 0 ? Math.round((cacheRead / inputTokens) * 1000) / 10 : null
+      return { inputTokens, outputTokens: output, cacheReadTokens: cacheRead, cacheHitPercent }
+    }
+
+    /** 会话用量视图 → 紧凑单行文案（如「本会话 · 缓存命中 72% · 输入 18.4k / 输出 2.1k」）；无数据返回 null。 */
+    function sessionUsageLine(usage, L) {
+      const view = sessionUsageView(usage)
+      if (!view) return null
+      const parts = []
+      if (view.cacheHitPercent != null) parts.push(L.cacheHit(view.cacheHitPercent))
+      const tokens = []
+      if (view.inputTokens > 0) tokens.push(L.inputTokens(fmtTokens(view.inputTokens)))
+      if (view.outputTokens > 0) tokens.push(L.outputTokens(fmtTokens(view.outputTokens)))
+      if (tokens.length) parts.push(tokens.join(' / '))
+      return parts.length ? `${L.sessionPrefix}${parts.join(' · ')}` : null
+    }
+
+    /** L1 常驻条视图归约：把 payload/state 归约为 pill 片段、摘要文本、颜色语义与渲染分组。 */
+    function reduceL1({ state, providerId, L, now }) {
+      const payload = state?.payload
+      const route = payload?.route
+      const missing = payload?.code === 'MISSING_CREDENTIALS'
+      const items = Array.isArray(payload?.items) ? payload.items : []
+      const tightest = tightestWindow(items, now)
+      const balance = payload?.balance
+      const authInvalid = items.some(item => item.error?.code === 'CREDENTIAL')
+        || balance?.error?.code === 'invalid-credential' // 余额链路的凭证失效同样触发鉴权失效提示
+      const tag = route?.tag ? (route.tag === '火山方舟' ? L.tagVolc : route.tag) : null
+      const planParts = []
+      if (tightest) {
+        const label = L.windowLabels[tightest.window.label] ?? tightest.window.label
+        const remaining = tightest.window.pace?.remainingPercent ?? remainingOf(tightest.window.percent)
+        if (remaining != null) planParts.push(L.planLeft(label, Math.round(remaining)))
+        const resetMs = resetInMsNow(tightest.window, now)
+        if (resetMs != null) planParts.push(resetMs > 0 ? L.resetLeft(fmtDuration(resetMs, L)) : L.refreshed)
+      }
+      const balanceText = balance && balance.availableBalance != null && (balance.stale === true || !balance.error)
+        ? L.balancePill(money(balance.availableBalance, balance.currency, L))
+        : balance?.error?.code === 'missing-billing-permission' ? L.balanceNoBilling : null
+      const l1Segments = []
+      if (tag) l1Segments.push({ text: `[${tag}]`, className: 'arku-tag' })
+      if (planParts.length) l1Segments.push({ text: planParts.join(' ') })
+      if (balanceText) l1Segments.push({ text: balanceText })
+      let summaryShort = L.loading
+      let tone = ''
+      if (state?.error) { summaryShort = L.failed; tone = 'error' }
+      else if (missing) summaryShort = L.missing
+      else if (payload?.ok === false) { summaryShort = L.failed; tone = 'error' }
+      else if (authInvalid) { summaryShort = L.authFailed; tone = 'error' }
+      else if (tightest?.window.pace?.depleted) { summaryShort = L.depleted; tone = 'error' }
+      else if (l1Segments.length > (tag ? 1 : 0)) summaryShort = l1Segments.filter(segment => !segment.className).map(segment => segment.text).join(' · ')
+      else if (payload?.fetchedAt) summaryShort = L.noData
+      if (tightest?.window.pace?.exhaustsBeforeReset && tone !== 'error') tone = 'warn'
+      // 余额语义：欠费（独立于 availableBalance）或可用 ≤0 → 红；低于 lowBalanceWarn 阈值 → 黄（非 error 态）
+      const lowBalanceWarn = Number(payload?.config?.lowBalanceWarn ?? 0)
+      const availNum = balance && balance.availableBalance != null ? Number(balance.availableBalance) : NaN
+      const hasArrears = balance ? Number(balance.arrearsBalance) > 0 : false
+      if (hasArrears || (Number.isFinite(availNum) && availNum <= 0)) tone = 'error'
+      else if (Number.isFinite(availNum) && lowBalanceWarn > 0 && availNum < lowBalanceWarn && tone !== 'error') tone = 'warn'
+      // 错误/未配置状态：保留路由标签并拼接状态文案，避免只显示孤立的 [tag]；
+      // 正常状态没有额度/余额段时（如刚拿到路由但暂无数据）同样退回 summaryText。
+      const errorState = Boolean(state?.error || missing || payload?.ok === false || authInvalid)
+      const statusSegments = errorState
+        ? [...(tag ? [{ text: `[${tag}]`, className: 'arku-tag' }] : []), { text: summaryShort }]
+        : null
+      const pillSegments = statusSegments ?? (l1Segments.length > (tag ? 1 : 0) ? l1Segments : null)
+      const dailyDot = items.some(item => item.daily && item.daily.quota > 0 && (item.daily.used ?? 0) >= item.daily.quota)
+      const subscribedItems = items.filter(item => !item.error && Array.isArray(item.windows) && item.windows.length > 0)
+      const failedItems = items.filter(item => item.error)
+      return {
+        route, missing, items, tightest, balance, authInvalid, tag,
+        summaryShort, summaryText: `${L.app} · ${summaryShort}`, tone,
+        errorState, statusSegments, pillSegments, dailyDot, subscribedItems, failedItems,
+      }
+    }
+
+    /* ═══════════════ 4. React 渲染 ═══════════════ */
+
+    /** 14px 线性仪表图标（currentColor），沿用原生 ActivityPill 的 gauge-outline 图形（见 NOTICE）。 */
     function GaugeIcon() {
       return h('svg', { viewBox: '0 0 16 16', width: 14, height: 14, fill: 'none', 'aria-hidden': true },
         h('path', { d: 'M3.4041 13.096C2.49514 12.187 1.87614 11.0288 1.62537 9.76798C1.37459 8.50716 1.50331 7.20028 1.99525 6.01261C2.48719 4.82494 3.32025 3.80981 4.3891 3.09557C5.45795 2.38134 6.71458 2.00008 8.0001 2C9.28563 2.00008 10.5423 2.38134 11.6111 3.09557C12.68 3.80981 13.513 4.82494 14.005 6.01261C14.4969 7.20028 14.6256 8.50716 14.3748 9.76798C14.1241 11.0288 13.5051 12.187 12.5961 13.096', stroke: 'currentColor', strokeWidth: 1, vectorEffect: 'non-scaling-stroke' }),
@@ -154,6 +437,7 @@ window.__ModuleLoader__.load({
 .arku-empty { color: var(--dsw-alias-label-tertiary); margin: 0; }
 .arku-error { color: var(--dsw-alias-state-error-primary); font-size: 11px; line-height: 16px; overflow-wrap: anywhere; margin: 0; }
 .arku-note { margin: 0; color: var(--dsw-alias-label-tertiary); font-size: 11px; line-height: 16px; }
+.arku-session { margin: 12px 0 0; color: var(--dsw-alias-label-tertiary); font-size: 11px; line-height: 16px; overflow-wrap: anywhere; }
 .arku-bars { display: flex; flex-direction: column; gap: 8px; margin-top: 2px; }
 .arku-bar-row { display: grid; grid-template-columns: 40px minmax(60px, 150px) 1fr; align-items: center; gap: 10px; }
 .arku-bar-label { color: var(--dsw-alias-label-secondary); white-space: nowrap; }
@@ -202,19 +486,19 @@ window.__ModuleLoader__.load({
     }
 
     /** 进度条行：色仅语义化（warn/error），正常态用原生次级色。 */
-    function barRow(window, label, nowMs) {
+    function barRow(window, label, nowMs, L) {
       const pace = window.pace ?? {}
       const remaining = pace.remainingPercent ?? remainingOf(window.percent)
       const usedPercent = remaining == null ? null : 100 - remaining
       const tone = pace.depleted || usedPercent >= 100 ? 'error' : pace.exhaustsBeforeReset || usedPercent >= 85 ? 'warn' : ''
       const resetMs = resetInMsNow(window, nowMs)
-      // resetAt 跨过当前时间后短暂展示「已刷新」（fmtDuration 的 ms<=0 分支），等待自动补刷
+      // resetAt 跨过当前时间后短暂展示「已刷新 / refreshed」（fmtDuration 的 ms<=0 分支），等待自动补刷
       const resetLabel = resetMs == null ? null
-        : resetMs > 0 ? `${fmtDuration(resetMs)} 后重置${window.resetAt ? ` · ${fmtDateTime(window.resetAt)}` : ''}`
-        : '已刷新'
+        : resetMs > 0 ? L.resetSub(fmtDuration(resetMs, L), window.resetAt ? fmtDateTime(window.resetAt) : '')
+        : L.refreshed
       const value = window.used != null && window.total != null
-        ? `剩 ${fmtNumber(window.total - window.used)} / ${fmtNumber(window.total)} AFP`
-        : `已用 ${fmtPercent(window.percent)}${remaining != null ? ` · 剩 ${fmtPercent(remaining)}` : ''}`
+        ? L.afpLeft(fmtNumber(window.total - window.used, L), fmtNumber(window.total, L))
+        : L.usedLeft(fmtPercent(window.percent), remaining != null ? fmtPercent(remaining) : null)
       return h('div', { className: 'arku-bar-row', key: window.label },
         h('span', { className: 'arku-bar-label' }, label),
         h('span', { className: 'arku-bar' }, h('span', {
@@ -228,7 +512,7 @@ window.__ModuleLoader__.load({
       )
     }
 
-    function PlanSection(item, now) {
+    function PlanSection(item, now, L) {
       const windows = (Array.isArray(item.windows) ? item.windows : []).filter(w => w.label !== 'daily')
         .slice().sort((a, b) => (WINDOW_ORDER[a.label] ?? 9) - (WINDOW_ORDER[b.label] ?? 9))
       const monthly = windows.find(w => w.label === 'monthly') ?? windows[0]
@@ -237,58 +521,62 @@ window.__ModuleLoader__.load({
       const exhaustedDaily = item.daily && item.daily.quota != null && item.daily.quota > 0 && (item.daily.used ?? 0) >= item.daily.quota
       const dailyResetMs = item.daily?.resetAt ? Date.parse(item.daily.resetAt) - now : null
       const dailyLabel = item.daily && item.daily.quota > 0
-        ? `日限额剩 ${fmtNumber(Math.max(0, item.daily.quota - (item.daily.used ?? 0)))} / ${fmtNumber(item.daily.quota)}${dailyResetMs != null && dailyResetMs > 0 ? ` · ${fmtDuration(dailyResetMs)} 后重置` : ''}`
+        ? L.dailyLeft(
+          fmtNumber(Math.max(0, item.daily.quota - (item.daily.used ?? 0)), L),
+          fmtNumber(item.daily.quota, L),
+          dailyResetMs != null && dailyResetMs > 0 ? L.resetAfter(fmtDuration(dailyResetMs, L)) : '',
+        )
         : null
       const paceWarnings = windows
         .filter(w => w.pace?.exhaustsBeforeReset === true && w.pace?.depleted !== true && (w.pace?.etaMs ?? 0) > 0)
-        .map(w => `${WINDOW_LABELS[w.label] ?? w.label}按当前配速 ${fmtDuration(w.pace.etaMs)} 后耗尽，早于重置`)
+        .map(w => L.paceWarning(L.windowLabels[w.label] ?? w.label, fmtDuration(w.pace.etaMs, L)))
       return h('div', { className: 'arku-section', key: item.product },
         h('div', { className: 'arku-title' },
-          h('span', { className: 'arku-title-label' }, h(GaugeIcon), h('span', null, heading, exhaustedDaily ? h('span', { className: 'arku-warn' }, ' · 日限额已用尽') : null)),
-          h('span', { className: 'arku-title-value' }, remaining != null && monthly ? `${WINDOW_LABELS[monthly.label] ?? monthly.label}余 ${Math.round(remaining)}%` : ''),
+          h('span', { className: 'arku-title-label' }, h(GaugeIcon), h('span', null, heading, exhaustedDaily ? h('span', { className: 'arku-warn' }, L.dailyExhaustedSuffix) : null)),
+          h('span', { className: 'arku-title-value' }, remaining != null && monthly ? L.monthRemaining(L.windowLabels[monthly.label] ?? monthly.label, Math.round(remaining)) : ''),
         ),
         h('div', { className: 'arku-rule', 'aria-hidden': true }),
         windows.length
-          ? h('div', { className: 'arku-bars' }, windows.map(window => barRow(window, WINDOW_LABELS[window.label] ?? window.label, now)))
-          : h('p', { className: 'arku-empty' }, '没有返回额度窗口'),
+          ? h('div', { className: 'arku-bars' }, windows.map(window => barRow(window, L.windowLabels[window.label] ?? window.label, now, L)))
+          : h('p', { className: 'arku-empty' }, L.noWindows),
         dailyLabel ? h('p', { className: 'arku-note', style: { marginTop: 6 }, key: 'daily' }, dailyLabel) : null,
-        item.fallbackFor ? h('p', { className: 'arku-note', style: { marginTop: 6 } }, '未订阅 Coding Plan，显示 Agent Plan 额度') : null,
-        item.stale ? h('p', { className: 'arku-note', style: { marginTop: 6 } }, `更新失败，显示 ${fmtDateTime(item.staleFrom)} 的快照`) : null,
+        item.fallbackFor ? h('p', { className: 'arku-note', style: { marginTop: 6 } }, L.fallbackNote) : null,
+        item.stale ? h('p', { className: 'arku-note', style: { marginTop: 6 } }, L.staleNote(fmtDateTime(item.staleFrom))) : null,
         paceWarnings.map((text, index) => h('p', { className: 'arku-pace', key: index }, text)),
       )
     }
 
-    function BalanceSection(balance) {
+    function BalanceSection(balance, L) {
       if (!balance) return null
       if (balance.error?.code === 'missing-billing-permission') {
         return h('div', { className: 'arku-section' },
-          h('div', { className: 'arku-title' }, h('span', { className: 'arku-title-label' }, h(CoinIcon), h('span', null, '账户余额'))),
+          h('div', { className: 'arku-title' }, h('span', { className: 'arku-title-label' }, h(CoinIcon), h('span', null, L.balance))),
           h('div', { className: 'arku-rule', 'aria-hidden': true }),
-          h('p', { className: 'arku-note' }, h('span', { className: 'arku-muted' }, '缺少账单只读权限（BillingReadOnlyAccess）')),
+          h('p', { className: 'arku-note' }, h('span', { className: 'arku-muted' }, L.missingBilling)),
         )
       }
       if (balance.error && balance.stale !== true) {
         return h('div', { className: 'arku-section' },
-          h('div', { className: 'arku-title' }, h('span', { className: 'arku-title-label' }, h(CoinIcon), h('span', null, '账户余额'))),
+          h('div', { className: 'arku-title' }, h('span', { className: 'arku-title-label' }, h(CoinIcon), h('span', null, L.balance))),
           h('div', { className: 'arku-rule', 'aria-hidden': true }),
-          h('p', { className: 'arku-error' }, balance.error.message),
+          h('p', { className: 'arku-error' }, localizedError(balance.error, L)),
         )
       }
       const rows = []
-      if (balance.cashBalance != null) rows.push(['现金余额', money(balance.cashBalance, balance.currency)])
-      if (balance.freezeAmount != null) rows.push(['冻结金额', money(balance.freezeAmount, balance.currency)])
-      if (balance.arrearsBalance != null) rows.push(['欠费金额', money(balance.arrearsBalance, balance.currency)])
-      if (balance.creditLimit != null) rows.push(['信控额度', money(balance.creditLimit, balance.currency)])
+      if (balance.cashBalance != null) rows.push([L.cash, money(balance.cashBalance, balance.currency, L)])
+      if (balance.freezeAmount != null) rows.push([L.frozen, money(balance.freezeAmount, balance.currency, L)])
+      if (balance.arrearsBalance != null) rows.push([L.arrears, money(balance.arrearsBalance, balance.currency, L)])
+      if (balance.creditLimit != null) rows.push([L.credit, money(balance.creditLimit, balance.currency, L)])
       return h('div', { className: 'arku-section' },
         h('div', { className: 'arku-title' },
-          h('span', { className: 'arku-title-label' }, h(CoinIcon), h('span', null, '账户余额')),
-          h('span', { className: 'arku-title-value' }, balance.availableBalance != null ? `可用 ${money(balance.availableBalance, balance.currency)}` : ''),
+          h('span', { className: 'arku-title-label' }, h(CoinIcon), h('span', null, L.balance)),
+          h('span', { className: 'arku-title-value' }, balance.availableBalance != null ? L.available(money(balance.availableBalance, balance.currency, L)) : ''),
         ),
         h('div', { className: 'arku-rule', 'aria-hidden': true }),
         rows.length
           ? h('dl', { className: 'arku-details' }, rows.map(([label, value]) => h(React.Fragment, { key: label }, h('dt', null, label), h('dd', null, value))))
-          : h('p', { className: 'arku-empty' }, '未返回余额明细'),
-        balance.stale ? h('p', { className: 'arku-note', style: { marginTop: 6 } }, `更新失败，显示 ${fmtDateTime(balance.staleFrom)} 的快照`) : null,
+          : h('p', { className: 'arku-empty' }, L.noBalanceRows),
+        balance.stale ? h('p', { className: 'arku-note', style: { marginTop: 6 } }, L.staleNote(fmtDateTime(balance.staleFrom))) : null,
       )
     }
 
@@ -297,6 +585,9 @@ window.__ModuleLoader__.load({
       return function ArkPlanUsageEntry(props) {
         const useProjection = typeof props?.useProjection === 'function' ? props.useProjection : null
         const selection = useProjection ? useProjection('modelSelection') : null
+        // 会话级 token 用量投影（DSH token-meter 提供：uncachedInputTokens/outputTokens/cacheReadTokens/cacheWriteTokens）；
+        // 宿主未暴露或无数据时为 undefined，下方视图归约静默不渲染。
+        const tokenUsage = useProjection ? useProjection('tokenUsage') : null
         const providerId = selection?.next?.provider ?? selection?.lastUsed?.provider ?? ''
 
         const [state, setState] = useState({ payload: null, error: null })
@@ -314,7 +605,6 @@ window.__ModuleLoader__.load({
         const loadSeqRef = useRef(0)
         const visibleRef = useRef(false)
         const stateRef = useRef(null)
-        const lastFetchedRef = useRef(0)
         const refreshingRef = useRef(false)
         const autoDoneResetRef = useRef(null)
         const rootRef = useRef(null)
@@ -331,7 +621,6 @@ window.__ModuleLoader__.load({
             const response = await fetch('/api/ark-plan-usage' + (params.size ? `?${params}` : ''), { headers: { accept: 'application/json' }, cache: 'no-store' })
             const payload = await response.json()
             if (seq !== loadSeqRef.current) return
-            lastFetchedRef.current = Date.now()
             setState({ payload, error: null })
           } catch (error) {
             if (seq !== loadSeqRef.current) return
@@ -364,10 +653,10 @@ window.__ModuleLoader__.load({
           const onVisibility = () => {
             if (document.hidden) return // 后台：轮询与 tick 由 interval 内的 hidden 检查暂停
             setTick(value => value + 1) // 切回前台：立即刷新倒计时
-            // 距上次成功拉取超过 60s（宿主默认 cacheSeconds）→ 补刷一次
-            if (visibleRef.current && !refreshingRef.current && Date.now() - lastFetchedRef.current > 60000) {
+            // 走 load(false)：不绕过缓存，由 Host 按用户配置的 cacheSeconds 决定命中缓存或重新拉取
+            if (visibleRef.current && !refreshingRef.current) {
               refreshingRef.current = true
-              load(true).finally(() => { refreshingRef.current = false })
+              load(false).finally(() => { refreshingRef.current = false })
             }
           }
           document.addEventListener('visibilitychange', onVisibility)
@@ -393,17 +682,21 @@ window.__ModuleLoader__.load({
         const payload = state.payload
         const route = payload?.route
         stateRef.current = state
+        const lang = resolveLang(payload, typeof document !== 'undefined' ? document : null, typeof navigator !== 'undefined' ? navigator : null)
+        const L = I18N[lang]
         // 路由切换防残留：payload 的 provider 与当前 providerId 不一致视为过渡态；providerId 为空时不渲染
         const staleRoute = route?.provider !== providerId
         const isVolc = Boolean(providerId) && !staleRoute && route?.volcengine === true
         visibleRef.current = isVolc
         if (!isVolc) return null // 固定行为：只在火山模型显示，不提供常驻选项
 
+        const { missing, balance, tone, summaryText, pillSegments, dailyDot, subscribedItems, failedItems } = reduceL1({ state, providerId, L, now: Date.now() })
+
         const saveKeys = async () => {
           setBusy(true); setNotice(null)
           try {
             const remote = ctx.remote?.credentials
-            if (!remote?.set) throw new Error('凭据服务不可用（remote.credentials 未挂载）')
+            if (!remote?.set) throw new Error(L.credUnavailable)
             const refs = payload?.refs?.default ?? DEFAULT_REFS
             const id = accessKeyId.trim()
             const sk = secretKey.trim()
@@ -411,16 +704,16 @@ window.__ModuleLoader__.load({
             const parsedPair = pasted ? parsePairText(pasted) : null
             const finalId = parsedPair?.accessKeyId ?? id
             const finalSk = parsedPair?.secretKey ?? sk
-            if (!finalId && !finalSk) { setNotice('请至少填写一项'); return }
+            if (!finalId && !finalSk) { setNotice(L.needOne); return }
             if (finalId) await remote.set(refs.accessKeyId, finalId)
             if (finalSk) await remote.set(refs.accessKeySecret, finalSk)
             setAccessKeyId(''); setSecretKey(''); setPasteText('')
-            setNotice('已保存，正在刷新…')
+            setNotice(L.savedNotice)
             await load(true)
             setSettingsOpen(false)
             setNotice(null)
           } catch (error) {
-            setNotice(`保存失败：${error?.message ?? error}`)
+            setNotice(L.saveFailed(error?.message ?? error))
           } finally {
             setBusy(false)
           }
@@ -430,16 +723,16 @@ window.__ModuleLoader__.load({
           setBusy(true); setNotice(null)
           try {
             const remote = ctx.remote?.credentials
-            if (!remote?.unset) throw new Error('凭据服务不可用（remote.credentials 未挂载）')
+            if (!remote?.unset) throw new Error(L.credUnavailable)
             const refs = payload?.refs?.default ?? DEFAULT_REFS
             await remote.unset(refs.accessKeyId)
             await remote.unset(refs.accessKeySecret)
             setAccessKeyId(''); setSecretKey('')
-            setNotice('已清除，正在刷新…')
+            setNotice(L.clearedNotice)
             await load(true)
             setNotice(null)
           } catch (error) {
-            setNotice(`清除失败：${error?.message ?? error}`)
+            setNotice(L.clearFailed(error?.message ?? error))
           } finally {
             setBusy(false)
           }
@@ -451,7 +744,7 @@ window.__ModuleLoader__.load({
             const response = await fetch('/api/ark-plan-usage/test', { headers: { accept: 'application/json' }, cache: 'no-store' })
             setTestResult(await response.json())
           } catch (error) {
-            setTestResult({ ok: false, message: error?.message ?? String(error) })
+            setTestResult({ ok: false, code: 'ERROR', message: error?.message ?? String(error) })
           } finally {
             setBusy(false)
           }
@@ -460,7 +753,7 @@ window.__ModuleLoader__.load({
         const refreshWithDebounce = () => {
           if (refreshing || refreshingRef.current) return
           const now = Date.now()
-          if (now - lastRefreshRef.current < 15000) { setNotice('刷新太快，请 15 秒后再试'); return }
+          if (now - lastRefreshRef.current < 15000) { setNotice(L.tooFast); return }
           lastRefreshRef.current = now
           setNotice(null)
           refreshingRef.current = true
@@ -468,62 +761,10 @@ window.__ModuleLoader__.load({
           load(true).finally(() => { refreshingRef.current = false; setRefreshing(false) })
         }
 
-        // --- L1 常驻条：只放最核心的 2-3 个信号 ---
-        const missing = payload?.code === 'MISSING_CREDENTIALS'
-        const items = Array.isArray(payload?.items) ? payload.items : []
-        const tightest = tightestWindow(items, Date.now())
-        const balance = payload?.balance
-        const authInvalid = items.some(item => item.error?.code === 'CREDENTIAL')
-          || balance?.error?.code === 'invalid-credential' // 余额链路的凭证失效同样触发鉴权失效提示
-        const planParts = []
-        if (tightest) {
-          const label = WINDOW_LABELS[tightest.window.label] ?? tightest.window.label
-          const remaining = tightest.window.pace?.remainingPercent ?? remainingOf(tightest.window.percent)
-          if (remaining != null) planParts.push(`${label}剩 ${Math.round(remaining)}%`)
-          const resetMs = resetInMsNow(tightest.window, Date.now())
-          if (resetMs != null) planParts.push(resetMs > 0 ? `${fmtDuration(resetMs)}重置` : '已刷新')
-        }
-        const balanceText = balance && balance.availableBalance != null && (balance.stale === true || !balance.error)
-          ? `余额 ${money(balance.availableBalance, balance.currency)}`
-          : balance?.error?.code === 'missing-billing-permission' ? '余额·缺账单权限' : null
-        const l1Segments = []
-        const tag = route?.tag
-        if (tag) l1Segments.push({ text: `[${tag}]`, className: 'arku-tag' })
-        if (planParts.length) l1Segments.push({ text: planParts.join(' ') })
-        if (balanceText) l1Segments.push({ text: balanceText })
-        let summaryText = '火山方舟助手 · 加载中…'
-        let tone = ''
-        if (state.error) { summaryText = '火山方舟助手 · 请求失败'; tone = 'error' }
-        else if (missing) summaryText = '火山方舟助手 · 未配置 AK/SK'
-        else if (payload?.ok === false) { summaryText = '火山方舟助手 · 请求失败'; tone = 'error' }
-        else if (authInvalid) { summaryText = '火山方舟助手 · 鉴权失效'; tone = 'error' }
-        else if (tightest?.window.pace?.depleted) { summaryText = '火山方舟助手 · 窗口额度已耗尽'; tone = 'error' }
-        else if (l1Segments.length > (tag ? 1 : 0)) summaryText = l1Segments.filter(s => !s.className).map(s => s.text).join(' · ')
-        else if (payload?.fetchedAt) summaryText = '火山方舟助手 · 暂无数据'
-        if (tightest?.window.pace?.exhaustsBeforeReset && tone !== 'error') tone = 'warn'
-        // 余额语义：欠费或可用 ≤0 → 红；可用低于 lowBalanceWarn 阈值 → 黄（仅在非 error 态生效）
-        const lowBalanceWarn = Number(payload?.config?.lowBalanceWarn ?? 0)
-        const availNum = balance && balance.availableBalance != null ? Number(balance.availableBalance) : NaN
-        const hasArrears = balance ? Number(balance.arrearsBalance) > 0 : false
-        if (Number.isFinite(availNum) && (availNum <= 0 || hasArrears)) tone = 'error'
-        else if (Number.isFinite(availNum) && lowBalanceWarn > 0 && availNum < lowBalanceWarn && tone !== 'error') tone = 'warn'
-
-        // 错误/未配置状态：保留路由标签并拼接状态文案，避免只显示孤立的 [tag]；
-        // 正常状态没有额度/余额段时（如刚拿到路由但暂无数据）同样退回 summaryText。
-        const errorState = Boolean(state.error || missing || payload?.ok === false || authInvalid)
-        const statusSegments = errorState
-          ? [...(tag ? [{ text: `[${tag}]`, className: 'arku-tag' }] : []), { text: summaryText.replace(/^火山方舟助手 · /, '') }]
-          : null
-        const pillSegments = statusSegments ?? (l1Segments.length > (tag ? 1 : 0) ? l1Segments : null)
-
-        const dailyDot = items.some(item => item.daily && item.daily.quota > 0 && (item.daily.used ?? 0) >= item.daily.quota)
-        const subscribedItems = items.filter(item => !item.error && Array.isArray(item.windows) && item.windows.length > 0)
-        const failedItems = items.filter(item => item.error)
-
         const settings = settingsOpen || missing ? h('div', { className: 'arku-setup' },
-          h('p', { className: 'arku-note' }, '优先使用此处保存的密钥；未配置时读取环境变量（ARK_ACCESS_KEY_ID / ARK_ACCESS_KEY_SECRET）。勿填推理 API Key（ark- 开头）。'),
+          h('p', { className: 'arku-note' }, L.settingsNote),
           h('label', { className: 'arku-field' },
-            h('span', { className: 'arku-field-label' }, '粘贴 AK/SK'),
+            h('span', { className: 'arku-field-label' }, L.pasteLabel),
             h('input', {
               className: 'arku-input', value: pasteText,
               onPaste: event => {
@@ -533,7 +774,7 @@ window.__ModuleLoader__.load({
                 setAccessKeyId(pair.accessKeyId)
                 setSecretKey(pair.secretKey)
                 setPasteText('')
-                setNotice('已识别 AK/SK，请点击「保存」')
+                setNotice(L.identified)
               },
               onChange: event => {
                 const text = event.target.value
@@ -543,12 +784,12 @@ window.__ModuleLoader__.load({
                   setAccessKeyId(pair.accessKeyId)
                   setSecretKey(pair.secretKey)
                   setPasteText('')
-                  setNotice('已识别 AK/SK，请点击「保存」')
+                  setNotice(L.identified)
                   return
                 }
                 setPasteText(text)
               },
-              placeholder: 'AK:SK 或分两行粘贴', autoComplete: 'off', spellCheck: false,
+              placeholder: L.pastePlaceholder, autoComplete: 'off', spellCheck: false,
               onKeyDown: event => { if (event.key === 'Enter' && !busy) saveKeys() },
             }),
           ),
@@ -561,44 +802,44 @@ window.__ModuleLoader__.load({
             h('input', { className: 'arku-input', type: 'password', value: secretKey, onChange: event => setSecretKey(event.target.value), onKeyDown: event => { if (event.key === 'Enter' && !busy) saveKeys() }, placeholder: (payload?.refs?.default ?? DEFAULT_REFS).accessKeySecret, autoComplete: 'new-password' }),
           ),
           h('div', { className: 'arku-form-actions' },
-            h('button', { type: 'button', className: 'arku-button arku-button--primary', disabled: busy, onClick: saveKeys }, busy ? '保存中…' : '保存'),
-            h('button', { type: 'button', className: 'arku-button', disabled: busy, onClick: runTest }, '测试连接'),
-            !missing ? h('button', { type: 'button', className: 'arku-button', disabled: busy, onClick: clearKeys }, '清除') : null,
+            h('button', { type: 'button', className: 'arku-button arku-button--primary', disabled: busy, onClick: saveKeys }, busy ? L.saving : L.save),
+            h('button', { type: 'button', className: 'arku-button', disabled: busy, onClick: runTest }, L.test),
+            !missing ? h('button', { type: 'button', className: 'arku-button', disabled: busy, onClick: clearKeys }, L.clear) : null,
           ),
-          h('p', { className: 'arku-hint' },
-            pasteText || accessKeyId || secretKey
-              ? '「测试连接」检测的是已保存的凭据：输入框中的修改尚未保存，先点「保存」再测试。'
-              : '「测试连接」检测的是已保存的凭据（DSH 凭据库或环境变量）。'),
+          h('p', { className: 'arku-hint' }, pasteText || accessKeyId || secretKey ? L.hintUnsaved : L.hintSaved),
           testResult ? h('div', { className: 'arku-test' },
-            testResult.message ? h('p', { className: 'arku-error' }, testResult.message) : null,
-            testResult.account ? h('div', { className: 'arku-test-row' }, h('span', { className: 'arku-muted' }, '当前账号'), h('span', null, `${testResult.account}（来源 ${testResult.source}）`)) : null,
-            testResult.ark ? h('div', { className: 'arku-test-row' }, h('span', { className: 'arku-muted' }, '方舟权限'), h('span', { className: testResult.ark.ok ? 'arku-test-ok' : 'arku-test-bad' }, testResult.ark.detail)) : null,
-            testResult.billing ? h('div', { className: 'arku-test-row' }, h('span', { className: 'arku-muted' }, '账单权限'), h('span', { className: testResult.billing.ok ? 'arku-test-ok' : 'arku-test-bad' }, testResult.billing.detail)) : null,
+            testResult.message ? h('p', { className: 'arku-error' }, testMessage(testResult, L)) : null,
+            testResult.account ? h('div', { className: 'arku-test-row' }, h('span', { className: 'arku-muted' }, L.account), h('span', null, `${testResult.account}${L.sourceSuffix(testResult.source)}`)) : null,
+            testResult.ark ? h('div', { className: 'arku-test-row' }, h('span', { className: 'arku-muted' }, L.arkPermission), h('span', { className: testResult.ark.ok ? 'arku-test-ok' : 'arku-test-bad' }, testDetail(testResult.ark, 'ark', L))) : null,
+            testResult.billing ? h('div', { className: 'arku-test-row' }, h('span', { className: 'arku-muted' }, L.billingPermission), h('span', { className: testResult.billing.ok ? 'arku-test-ok' : 'arku-test-bad' }, testDetail(testResult.billing, 'billing', L))) : null,
           ) : null,
           h('details', { className: 'arku-details-toggle' },
-            h('summary', null, '所需 IAM 只读权限'),
+            h('summary', null, L.iamSummary),
             h('div', null,
-              h('p', { className: 'arku-hint' }, '建议使用 IAM 子账号，仅授予 ArkReadOnlyAccess（套餐）与 BillingReadOnlyAccess（余额）。火山引擎控制台 → IAM · 用户与角色 → 新建/进入子用户 → 创建 AccessKey；Secret 仅创建时完整显示。'),
+              h('p', { className: 'arku-hint' }, L.iamHint),
             ),
           ),
         ) : null
 
         const body = []
-        if (state.error) body.push(h('p', { className: 'arku-error', key: 'fetch-error' }, `请求失败：${state.error}`))
-        if (missing) body.push(h('p', { className: 'arku-note', key: 'missing' }, '未配置 AK/SK。'))
-        else if (payload?.ok === false) body.push(h('p', { className: 'arku-error', key: 'payload-error' }, payload.message ?? '请求失败'))
+        if (state.error) body.push(h('p', { className: 'arku-error', key: 'fetch-error' }, L.requestFailed(state.error)))
+        if (missing) body.push(h('p', { className: 'arku-note', key: 'missing' }, L.missingNote))
+        else if (payload?.ok === false) body.push(h('p', { className: 'arku-error', key: 'payload-error' }, localizedError(payload, L) || L.requestFailedShort))
         else if (payload?.ok) {
           // 区块 1：Plan 周期与配速（Coding 未订阅已由宿主自动回落 Agent Plan；均未订阅则不显示额度区块）
-          for (const item of subscribedItems) body.push(PlanSection(item, Date.now()))
+          for (const item of subscribedItems) body.push(PlanSection(item, Date.now(), L))
           for (const item of failedItems) {
             body.push(h('div', { className: 'arku-section', key: item.product + '-error' },
               h('div', { className: 'arku-title' }, h('span', { className: 'arku-title-label' }, h(GaugeIcon), h('span', null, item.label))),
               h('div', { className: 'arku-rule', 'aria-hidden': true }),
-              h('p', { className: 'arku-error' }, item.error.message),
+              h('p', { className: 'arku-error' }, localizedError(item.error, L)),
             ))
           }
           // 区块 2：余额
-          if (payload.balance !== undefined) body.push(BalanceSection(payload.balance))
+          if (payload.balance !== undefined) body.push(BalanceSection(payload.balance, L))
+          // 区块 3：会话级 token / 缓存（仅浮层展开时渲染；宿主无 tokenUsage 投影或无数据时静默跳过）
+          const sessionLine = sessionUsageLine(tokenUsage, L)
+          if (sessionLine) body.push(h('p', { className: 'arku-session', key: 'session' }, sessionLine))
         }
 
         const panel = open ? createPortal(
@@ -608,22 +849,22 @@ window.__ModuleLoader__.load({
             key: settingsOpen ? 'arku-panel-settings' : 'arku-panel',
             className: 'arku-panel',
             role: 'dialog',
-            'aria-label': '火山方舟助手',
+            'aria-label': L.app,
             style: { positionAnchor: anchorName },
           },
             h('div', { className: 'arku-title' },
-              h('span', { className: 'arku-title-label' }, h(GaugeIcon), h('span', null, '火山方舟助手')),
-              h('span', { className: 'arku-title-value' }, payload?.fetchedAt ? `更新 ${fmtClock(payload.fetchedAt)}` : ''),
+              h('span', { className: 'arku-title-label' }, h(GaugeIcon), h('span', null, L.app)),
+              h('span', { className: 'arku-title-value' }, payload?.fetchedAt ? L.updated(fmtClock(payload.fetchedAt)) : ''),
             ),
             h('div', { className: 'arku-rule', 'aria-hidden': true }),
             body,
             settings,
             notice ? h('p', { className: 'arku-notice', 'aria-live': 'polite' }, notice) : null,
             h('div', { className: 'arku-footer' },
-              h('span', { className: 'arku-footer-note' }, `当前账号：${payload?.account?.label ?? '未配置'}`),
+              h('span', { className: 'arku-footer-note' }, L.accountFooter(payload?.account?.label ?? L.notSet)),
               h('span', { className: 'arku-actions' },
-                h('button', { type: 'button', className: 'arku-link', disabled: refreshing || busy, onClick: refreshWithDebounce }, refreshing ? '刷新中…' : '刷新'),
-                h('button', { type: 'button', className: 'arku-link', onClick: () => { setSettingsOpen(value => !value); setNotice(null) } }, settingsOpen ? '收起设置' : '设置'),
+                h('button', { type: 'button', className: 'arku-link', disabled: refreshing || busy, onClick: refreshWithDebounce }, refreshing ? L.refreshing : L.refresh),
+                h('button', { type: 'button', className: 'arku-link', onClick: () => { setSettingsOpen(value => !value); setNotice(null) } }, settingsOpen ? L.hideSettings : L.settings),
               ),
             ),
           ),
@@ -641,7 +882,7 @@ window.__ModuleLoader__.load({
             onClick: () => { setOpen(value => !value) },
           },
             h(GaugeIcon),
-          h('span', { className: 'arku-label' },
+            h('span', { className: 'arku-label' },
               pillSegments
                 ? pillSegments.flatMap((segment, index) => [
                   index > 0 ? h('span', { key: `sep-${index}`, className: 'arku-sep', 'aria-hidden': true }, '·') : null,
@@ -649,7 +890,7 @@ window.__ModuleLoader__.load({
                 ])
                 : summaryText,
             ),
-            dailyDot ? h('span', { className: 'arku-dot', 'aria-label': 'Agent Plan 日限额已用尽' }) : null,
+            dailyDot ? h('span', { className: 'arku-dot', 'aria-label': L.dailyDotAria }) : null,
           ),
           panel,
         )

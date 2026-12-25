@@ -111,8 +111,10 @@ dsh plugin --profile <profile> add ./dsh-ark-plan-usage-<版本>.tgz
   - 颜色语义：进度条使用率 **≥ 85%** 或**预计在重置前耗尽**（`exhaustsBeforeReset`）变**黄**；仅窗口已耗尽、鉴权失效、请求失败为**红**。余额维度：欠费（`arrearsBalance > 0`）或可用余额 `≤ 0` 为红；可用余额低于 `lowBalanceWarn`（默认 20，`0` 关闭）为黄（仅在非 error 态生效）。Agent Plan 日限额（`AFPDaily`）用尽时 pill 右上角出现小黄点（浮层标题显示「日限额已用尽」）。
   - 状态提示：未配置 AK/SK、鉴权失效、请求失败、暂无数据等状态会直接显示在 pill 上（保留路由标签）。
 - **浮层**（点击 pill）：三窗口进度条（AFP 套餐显示「剩 X / 总量」，Coding Plan 仅显示百分比，并以百分比归一化参与配速）、配速预警、日限额余量与重置倒计时（Agent Plan 返回 `daily` 时在三窗口下方以单行展示）、余额明细、当前账号（`AKLT…后4位`）、「刷新」（15 秒防抖，刷新中显示「刷新中…」）与「设置」。
+- **会话级信息**（仅浮层内、余额区块之后）：当 DSH 宿主提供 `tokenUsage` 会话投影时，底部显示一行「本会话 · 缓存命中 X% · 输入 18.4k / 输出 2.1k」（按 `uncachedInputTokens + cacheReadTokens + cacheWriteTokens` 计算总输入，`cacheReadTokens / 总输入` 为命中率；无缓存读取或总输入为 0 时省略命中率）。宿主未提供该投影或会话暂无用量数据时整行**静默不显示**，绝不占用 L1 常驻条。
 - 点击外部或按 **Esc** 关闭浮层；设置展开 / 收起时浮层自动重新定位。
-- 数据更新：成功结果缓存 60 秒；插件显示时每 5 分钟轮询、30 秒更新倒计时；页面不可见（后台）时暂停轮询与倒计时，切回前台立即更新并视情况补刷。倒计时归零（`resetAt` 跨过当前时间）后自动补刷一次并短暂显示「已刷新」。Plan 与余额并行请求、并发去重（同一 `accountKey + route.mode` 的进行中请求复用）。PayGo 路由仅查询余额、跳过套餐查询。网络 / 上游失败保留上次成功快照并提示「更新失败，显示 MM-DD HH:mm 的快照」；401/403 等确定性错误直接显示，不用旧数据掩盖；未配置凭据时不会显示假 ¥0。
+- **界面语言**：内置中文 / English 双语；按 `locale` 配置（`zh` / `en` / `auto`）→ `document.documentElement.lang` → `navigator.language` 的顺序解析，`zh` 开头用中文、其余英文；数字格式随语言切换（`zh-CN` / `en-US`）。
+- 数据更新：成功结果缓存 60 秒；插件显示时每 5 分钟轮询、30 秒更新倒计时；页面不可见（后台）时暂停轮询与倒计时，切回前台立即更新倒计时并调用 `load(false)`（由 Host 按配置的 `cacheSeconds` 决定命中缓存或重新拉取）。倒计时归零（`resetAt` 跨过当前时间）后自动补刷一次并短暂显示「已刷新」。Plan 与余额并行请求、并发去重（同一签名含 `accountKey`、`route.mode`、`region`、`openApiHost` 的进行中请求复用）。PayGo 路由仅查询余额、跳过套餐查询。网络 / 上游失败保留上次成功快照并提示「更新失败，显示 MM-DD HH:mm 的快照」；401/403 等确定性错误直接显示，不用旧数据掩盖；未配置凭据时不会显示假 ¥0。
 
 ## 常见问题（Troubleshooting）
 
@@ -157,6 +159,7 @@ dsh plugin --profile <profile> add ./dsh-ark-plan-usage-<版本>.tgz
 | `cacheSeconds` | `60` | 成功结果缓存秒数（10–3600） |
 | `requestTimeoutMs` | `15000` | 单次控制面请求超时毫秒（1000–60000） |
 | `lowBalanceWarn` | `20` | 可用余额低于该值时 pill 变黄；`0` 表示关闭 |
+| `locale` | `auto` | 界面语言：`auto`（跟随宿主）/ `zh` / `en` |
 | `snapshotFile` | 空（默认 `~/.dsh/ark-plan-usage/pace-snapshots.json`） | 配速快照文件路径 |
 
 ## 隐私与安全（Privacy & security）
@@ -176,7 +179,6 @@ dsh plugin --profile <profile> add ./dsh-ark-plan-usage-<版本>.tgz
 - 仅在 DSH 0.3.0-rc.4 上实测；升级 DSH 后请回归本插件。
 - 上游 API 或火山方舟插件的变更可能导致数据不可用；本插件为非官方项目，不提供任何担保（见 MIT 许可）。
 - 不包含以下待上游确认的能力：免费推理额度、Team 席位额度、`~/.arkcli` 登录态回退、路由级独立 AK/SK。
-- 插件内置 UI 与错误提示为中文（英文界面用户可参考本文档）。
 
 ## 升级与卸载
 

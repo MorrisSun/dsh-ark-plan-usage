@@ -15,7 +15,7 @@ An **unofficial** lightweight DeepSeek Harness plugin: on Volcengine Ark models 
 
 > **Unofficial notice**: This is an independent community project, not affiliated with, endorsed by, or sponsored by DeepSeek or Volcengine / ByteDance. Names and trademarks belong to their respective owners; see [NOTICE.md](NOTICE.md).
 
-> **Note on language**: the plugin's built-in UI and error messages are currently **Chinese only**. Chinese button names are given in parentheses next to their English translations below (e.g. **Save (保存)**).
+> **Language**: the built-in UI is bilingual (**简体中文 / English**) and follows `locale` → `document.documentElement.lang` → `navigator.language` (`zh*` → Chinese, otherwise English); numbers are formatted accordingly. Chinese names in parentheses below are the original labels (e.g. **Save (保存)**).
 
 ## Preview
 
@@ -114,9 +114,11 @@ Alternatively, set environment variables before starting DSH. Resolution priorit
 - **Pill**: `[Agent Plan]` / `[Coding Plan]` / `[PayGo]` is the route tag, followed by the tightest quota window with its live reset countdown, then the available balance.
   - Colors: progress bars turn **yellow** at **≥ 85%** usage or when the window is **projected to run out before reset** (`exhaustsBeforeReset`); **red** only when the window is exhausted, authentication failed, or the request failed. Balance: arrears (`arrearsBalance > 0`) or available balance `≤ 0` → red; available balance below `lowBalanceWarn` (default 20, `0` disables) → yellow (only when not already in an error state). A small yellow dot appears on the pill when the Agent Plan daily limit (`AFPDaily`) is used up (the popover title shows 日限额已用尽).
   - Status text: unconfigured credentials, authentication failure, request failure, and "no data" states are shown directly on the pill (route tag preserved).
-- **Popover** (click the pill): three quota windows (AFP plans show "remaining / total"; Coding Plan shows percentages and is normalized to percentages for pace), pace warnings, daily-limit remaining quota and reset countdown (a single line under the bars when Agent Plan returns `daily`), balance details, the masked account label (`AKLT…last4`), **Refresh (刷新)** (15-second debounce, shows 刷新中… while running) and **Settings (设置)**.
+- **Popover** (click the pill): three quota windows (AFP plans show "remaining / total"; Coding Plan shows percentages and is normalized to percentages for pace), pace warnings, daily-limit remaining quota and reset countdown (a single line under the bars when Agent Plan returns `daily`), balance details, the masked account label (`AKLT…last4`), **Refresh** (15-second debounce, shows "Refreshing…" while running) and **Settings**.
+- **Session info** (inside the popover only, after the balance section): when the DSH host exposes the `tokenUsage` session projection, one compact line appears at the bottom — `Session · Cache hit 55.6% · In 18.0k / Out 2.1k`. Input is `uncachedInputTokens + cacheReadTokens + cacheWriteTokens`; cache hit is `cacheReadTokens / input` (omitted when there is no cache read or zero input). When the projection is unavailable or the session has no usage yet, the line is **silently omitted** — it never takes L1 composer space.
 - Click outside or press **Esc** to close; the popover repositions above the composer when Settings expands or collapses.
-- Refresh behavior: successful results are cached for 60 s; while the pill is visible the data is polled every 5 minutes and the countdown ticks every 30 s. When the page is hidden (background), polling and ticking pause; returning to the foreground updates the countdown immediately and refetches if needed. When a `resetAt` crosses the current time, the plugin refreshes once automatically (showing 已刷新 briefly). Plan and balance are requested in parallel and de-duplicated in flight (same `accountKey + route.mode` shares one request). PayGo routes query only the balance and skip plan queries. On network/upstream failure the last good snapshot is kept with a "stale since MM-DD HH:mm" note; 401/403 errors are shown directly instead of being masked by old data. With no credentials, no fake ¥0 is displayed.
+- **UI language**: built-in Chinese / English; resolved as `locale` config (`zh` / `en` / `auto`) → `document.documentElement.lang` → `navigator.language`, `zh*` → Chinese, otherwise English; numbers follow (`zh-CN` / `en-US`).
+- Refresh behavior: successful results are cached for 60 s; while the pill is visible the data is polled every 5 minutes and the countdown ticks every 30 s. When the page is hidden (background), polling and ticking pause; returning to the foreground updates the countdown immediately and calls `load(false)` — the host then decides, based on the configured `cacheSeconds`, whether to serve the cache or refetch. When a `resetAt` crosses the current time, the plugin refreshes once automatically (showing "refreshed" briefly). Plan and balance are requested in parallel and de-duplicated in flight (requests sharing the same signature — `accountKey`, `route.mode`, `region`, `openApiHost` — share one request). PayGo routes query only the balance and skip plan queries. On network/upstream failure the last good snapshot is kept with a "stale since MM-DD HH:mm" note; 401/403 errors are shown directly instead of being masked by old data. With no credentials, no fake ¥0 is displayed.
 
 ## Troubleshooting
 
@@ -161,6 +163,7 @@ Edit values in the plugin manager. Defaults work for most users.
 | `cacheSeconds` | `60` | Success cache TTL in seconds (10–3600) |
 | `requestTimeoutMs` | `15000` | Per-request timeout in milliseconds (1000–60000) |
 | `lowBalanceWarn` | `20` | Available balance below this turns the pill yellow; `0` disables |
+| `locale` | `auto` | UI language: `auto` (follow the host) / `zh` / `en` |
 | `snapshotFile` | empty (default `~/.dsh/ark-plan-usage/pace-snapshots.json`) | Pace snapshot file path |
 
 ## Privacy & security
@@ -178,7 +181,6 @@ Edit values in the plugin manager. Defaults work for most users.
 - Tested on DSH 0.3.0-rc.4 only; re-test this plugin after upgrading DSH.
 - Upstream API or official-plugin changes may break data retrieval. This is an unofficial project provided without warranty (see the MIT License).
 - Not included (pending upstream confirmation): free inference quota, Team seat quota, `~/.arkcli` login fallback, per-route independent AK/SK.
-- The built-in UI and error messages are Chinese-only (English users can follow this document).
 
 ## Upgrade & uninstall
 
