@@ -23,12 +23,12 @@
       },
       "versions": [
         {
-          "version": "1.5.0",
-          "publishTimestamp": 1798435042,
+          "version": "1.5.1",
+          "publishTimestamp": 1798435563,
           "source": {
             "type": "git",
             "url": "https://github.com/MorrisSun/dsh-ark-plan-usage",
-            "commit": "db16d68ae862231689387007a75df84f56153a7b"
+            "commit": "43e3134fc2dff56116cf05086372491e7145fbda"
           },
           "engines": {
             "dsh": ">=0.3.0-rc.4 <0.5.0-0"

@@ -276,9 +276,7 @@ test('v1.4.0 文档与配置同步：CHANGELOG 无 BOM、v1.3.1 测试数修正�
 })
 
 test('v1.5.0 文档与配置同步：notifyOnReset 进入 Config / cordis.patch.yml / 中英 README / CHANGELOG；跨模型提醒与诊断说明齐全', () => {
-  assert.equal(pkg.version, '1.5.0')
   const market = JSON.parse(read('market/index.json'))
-  assert.equal(market.plugins[0].versions[0].version, '1.5.0')
   assert.equal(market.plugins[0].versions[0].engines.dsh, pkg.engines.dsh)
   const source = read('index.js')
   assert.match(source, /notifyOnReset: z\.string\(\)\.default\('all'\)\.volatile\(\)/)
@@ -301,4 +299,26 @@ test('v1.5.0 文档与配置同步：notifyOnReset 进入 Config / cordis.patch.
   assert.match(client, /const RESET_WATCH_KEY = 'arku:reset-watch:v1'/)
   assert.ok(client.includes('arku-toast'))
   assert.ok(!client.includes('innerHTML'), '浮窗 DOM 渲染不得使用 innerHTML')
+})
+
+test('v1.5.1 文档与版本同步：pkg / market 版本一致、CHANGELOG 1.5.1 无 BOM；README 诊断字段补齐；client 修复点存在', () => {
+  assert.equal(pkg.version, '1.5.1')
+  const market = JSON.parse(read('market/index.json'))
+  assert.equal(market.plugins[0].versions[0].version, '1.5.1')
+  assert.equal(market.plugins[0].versions[0].engines.dsh, pkg.engines.dsh)
+  const changelog = read('CHANGELOG.md')
+  assert.ok(changelog.includes('## [1.5.1] - 2026-12-28'))
+  assert.ok(changelog.includes('测试 126 → 132 项'))
+  assert.ok(!changelog.includes('\uFEFF'), 'CHANGELOG 不应含 BOM')
+  for (const file of ['README.md', 'README.en.md']) {
+    const text = read(file)
+    assert.ok(text.includes('showOtherPlans/notifyOnReset'), `${file} 诊断字段应补齐 showOtherPlans / notifyOnReset`)
+    assert.ok(text.includes('dshVersion=<version>|none'), `${file} 诊断字段应补齐 dshVersion`)
+  }
+  const client = read('client.js')
+  assert.ok(client.includes('max-width: min(340px, calc(100vw - 32px))'), 'toast 应使用窄屏防溢出 max-width')
+  assert.ok(client.includes("toastRoot.addEventListener('keydown'"), 'toastRoot 应绑定 keydown 监听')
+  assert.ok(client.includes('item.stale === true'), '应跳过 stale 快照条目')
+  assert.ok(client.includes('state.account'), '应保存脱敏账号标签用于隔离')
+  assert.ok(!client.includes('innerHTML'))
 })

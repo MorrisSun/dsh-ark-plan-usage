@@ -1059,10 +1059,10 @@ test('浮层常态温和配速参考：未触发预警时显示（AFP/h 与 %/h�
   const weeklyRef = { ...baseWindow, label: 'weekly', pace: { remainingPercent: 20, depleted: false, exhaustsBeforeReset: false, basis: 'window-delta', ratePerHour: 3.4, etaMs: 22800000 } }
   const both = await openText(payloadWith([afpWindow, weeklyRef]))
   assert.ok(both.text.includes('5h 当前配速 ~12 AFP/h'), both.text)
-  assert.ok(!both.text.includes('近1周 当前配速'), both.text)
+  assert.ok(!both.text.includes('周 当前配速'), both.text)
   // 无 5h（或 5h 无 window-delta）时取带 window-delta 的最紧窗口
   const no5h = await openText(payloadWith([{ ...afpWindow, pace: { ...afpWindow.pace, basis: 'average' } }, { ...weeklyRef, label: 'monthly', pace: { ...weeklyRef.pace, remainingPercent: 15, ratePerHour: 8.2 } }]))
-  assert.ok(no5h.text.includes('近1月 当前配速 ~8.2 AFP/h'), no5h.text)
+  assert.ok(no5h.text.includes('月 当前配速 ~8.2 AFP/h'), no5h.text)
   assert.ok(!no5h.text.includes('5h 当前配速'), no5h.text)
   // 已触发 exhaustsBeforeReset：仅显示黄色预警（含速率），不重复温和参考
   const warnWindow = { ...afpWindow, pace: { ...afpWindow.pace, exhaustsBeforeReset: true, etaMs: 8100000, ratePerHour: 18.04 } }
@@ -1339,8 +1339,8 @@ test('窗口全覆盖与合并：5h / weekly / monthly 同刻跨点只发 1 次�
   const lines = byClass(toast, 'arku-toast-line')
   assert.equal(lines.length, 3, '5h / weekly / monthly 合并为 3 行，daily 被忽略')
   assert.ok(lines.some(line => line.textContent.includes('Agent Plan 5h 额度已刷新 · 当前剩 100%')))
-  assert.ok(lines.some(line => line.textContent.includes('Agent Plan weekly 额度已刷新 · 当前剩 100%')))
-  assert.ok(lines.some(line => line.textContent.includes('Agent Plan monthly 额度已刷新 · 当前剩 100%')))
+  assert.ok(lines.some(line => line.textContent.includes('Agent Plan 周 额度已刷新 · 当前剩 100%')))
+  assert.ok(lines.some(line => line.textContent.includes('Agent Plan 月 额度已刷新 · 当前剩 100%')))
   assert.ok(!toast.textContent.includes('daily'))
   const saved = JSON.parse(storage.getItem(WATCH_KEY))
   assert.deepEqual(Object.keys(saved.targets).sort(), ['agent-plan:5h', 'agent-plan:monthly', 'agent-plan:weekly'])
@@ -1378,7 +1378,7 @@ test('窗口全覆盖与合并：5h / weekly / monthly 同刻跨点只发 1 次�
   assert.equal(toastsIn(harness2)[0], firstToast, '沿用同一浮窗根节点')
   assert.equal(byClass(firstToast, 'arku-toast-line').length, 2)
   assert.ok(firstToast.textContent.includes('Agent Plan 5h 额度已刷新 · 当前剩 100%'))
-  assert.ok(firstToast.textContent.includes('Agent Plan weekly 额度已刷新 · 当前剩 100%'))
+  assert.ok(firstToast.textContent.includes('Agent Plan 周 额度已刷新 · 当前剩 100%'))
   assert.equal(refreshCount, 2)
   // × 关闭按钮
   toastButton(firstToast, '×').click()
@@ -1568,4 +1568,203 @@ test('监控器脱离 dock 生命周期：未挂载 slot 的新实例沿用持�
   await badHarness.settle()
   assert.equal(toastsIn(badHarness).length, 1, 'localStorage 不可用时仍以内存状态正常提醒')
   assert.ok(toastsIn(badHarness)[0].textContent.includes('Agent Plan 5h 额度已刷新 · 当前剩 100%'))
+})
+
+test('停留在火山模型：组件 load(true) 先返回新周期 → observe 直接弹刷新浮窗，不再发二次校验、后续 check 不重复弹', async () => {
+  const clock = { t: Date.parse('2026-12-28T12:00:00.000Z') }
+  const oldResetAt = new Date(clock.t + 60000).toISOString()
+  const newResetAt = new Date(clock.t + 5 * 3600 * 1000).toISOString()
+  const initial = makeVolcPayload({ windows: [makeWatchWindow('5h', { resetAt: oldResetAt, remaining: 85 })] })
+  const fresh = makeVolcPayload({ windows: [makeWatchWindow('5h', { resetAt: newResetAt, remaining: 100 })] })
+  const storage = makeStorage()
+  const harness = mountClient({ fetchImpl: async url => ({ json: async () => url.includes('refresh=1') ? fresh : initial }), clock, storage })
+  await harness.mount('volcengine')
+  const monitorTimer = harness.timers.find(timer => timer.ms === 30000)
+  findNode(harness.output, node => node.type === 'button').props.onClick()
+  await harness.settle()
+  const before = harness.fetchCalls.length
+  // 到点但尚未调用 monitor.check()；组件手动刷新先拿到新周期 resetAt
+  clock.t = Date.parse(oldResetAt) + 5000
+  findNode(harness.output, node => node.type === 'button' && collectText(node) === '刷新').props.onClick()
+  await harness.settle()
+  assert.equal(harness.fetchCalls.length, before + 1)
+  assert.ok(harness.fetchCalls.at(-1).includes('refresh=1&provider=volcengine'))
+  const toasts = toastsIn(harness)
+  assert.equal(toasts.length, 1, 'observe 检测到周期前滚后应立即弹出刷新浮窗')
+  assert.ok(toasts[0].textContent.includes('Agent Plan 5h 额度已刷新 · 当前剩 100%'), toasts[0].textContent)
+  let saved = JSON.parse(storage.getItem(WATCH_KEY))
+  assert.ok(saved.notified.includes(`agent-plan:5h:${oldResetAt}`), '前滚确认应立即写入 notified')
+  assert.equal(saved.targets['agent-plan:5h'].resetAt, newResetAt)
+  assert.equal(saved.targets['agent-plan:5h'].minRemaining, 100)
+  // 后续 monitor.check：新周期未到点且旧键已 notified → 不再发 refresh 校验、不重复弹/追加行
+  monitorTimer.fn()
+  await harness.settle()
+  assert.equal(harness.fetchCalls.length, before + 1, '不应为同一重置重复发 refresh=1 校验')
+  assert.equal(toastsIn(harness).length, 1)
+  assert.equal(byClass(toastsIn(harness)[0], 'arku-toast-line').length, 1)
+  saved = JSON.parse(storage.getItem(WATCH_KEY))
+  assert.equal(saved.notified.filter(key => key === `agent-plan:5h:${oldResetAt}`).length, 1)
+})
+
+test('校验返回 stale 旧快照或相同 resetAt 且余量未增 → 降级「已到重置时间」，绝不误报「已刷新 · 当前剩 0%」', async () => {
+  const baseTime = Date.parse('2026-12-28T12:00:00.000Z')
+  const runDue = async makeFresh => {
+    const clock = { t: baseTime }
+    const resetAt = new Date(baseTime + 60000).toISOString()
+    const initial = makeVolcPayload({ windows: [makeWatchWindow('5h', { resetAt, remaining: 30 })] })
+    const storage = makeStorage()
+    const harness = mountClient({ fetchImpl: async url => ({ json: async () => url.includes('refresh=1') ? makeFresh(resetAt) : initial }), clock, storage })
+    await harness.mount('volcengine')
+    clock.t = Date.parse(resetAt) + 5000
+    harness.timers.find(timer => timer.ms === 30000).fn()
+    await harness.settle()
+    return { harness, storage, toast: toastsIn(harness)[0], resetAt }
+  }
+  // 1) stale 快照（旧 0% 数据）不得污染跟踪状态，也不得冒充已刷新数据
+  const staleResult = await runDue(resetAt => {
+    const payload = makeVolcPayload({ windows: [makeWatchWindow('5h', { resetAt, remaining: 0 })] })
+    payload.items = payload.items.map(item => ({ ...item, stale: true, staleFrom: new Date(baseTime).toISOString() }))
+    return payload
+  })
+  assert.ok(staleResult.toast, '失败降级仍应弹出提醒')
+  const staleLines = byClass(staleResult.toast, 'arku-toast-line').map(node => node.textContent)
+  assert.equal(staleLines.length, 1)
+  assert.equal(staleLines[0], 'Agent Plan 5h 额度已到重置时间', staleResult.toast.textContent)
+  assert.ok(!staleLines[0].includes('已刷新'), staleLines[0])
+  assert.ok(!staleLines[0].includes('当前剩 0%'), '绝不能出现「已刷新 · 当前剩 0%」矛盾文案')
+  const staleSaved = JSON.parse(staleResult.storage.getItem(WATCH_KEY))
+  assert.equal(staleSaved.targets['agent-plan:5h'].resetAt, staleResult.resetAt)
+  assert.equal(staleSaved.targets['agent-plan:5h'].minRemaining, 30, 'stale 旧快照不应把 minRemaining 污染为 0')
+  // 2) 非 stale 但 resetAt 未变且余量未增加 → 同样降级
+  const sameResult = await runDue(resetAt => makeVolcPayload({ windows: [makeWatchWindow('5h', { resetAt, remaining: 0 })] }))
+  assert.ok(sameResult.toast)
+  const sameLines = byClass(sameResult.toast, 'arku-toast-line').map(node => node.textContent)
+  assert.equal(sameLines.length, 1)
+  assert.equal(sameLines[0], 'Agent Plan 5h 额度已到重置时间', sameResult.toast.textContent)
+  assert.ok(!sameLines[0].includes('已刷新'), sameLines[0])
+  assert.ok(!sameLines[0].includes('当前剩 0%'), sameLines[0])
+})
+
+test('weekly / monthly 弹窗双语标签：zh 周/月、en Weekly/Monthly（刷新与降级文案均映射 L.windowLabels）', async () => {
+  const baseTime = Date.parse('2026-12-28T12:00:00.000Z')
+  const runLabels = async ({ locale, fail = false }) => {
+    const clock = { t: baseTime }
+    const resetAt = new Date(baseTime + 60000).toISOString()
+    const nextWeekAt = new Date(baseTime + 8 * 24 * 3600 * 1000).toISOString()
+    const nextMonthAt = new Date(baseTime + 40 * 24 * 3600 * 1000).toISOString()
+    const initial = makeVolcPayload({
+      locale,
+      windows: [makeWatchWindow('weekly', { resetAt, remaining: 87 }), makeWatchWindow('monthly', { resetAt, remaining: 62 })],
+    })
+    const fresh = fail
+      ? makeVolcPayload({ locale, windows: [makeWatchWindow('weekly', { resetAt, remaining: 0 }), makeWatchWindow('monthly', { resetAt, remaining: 0 })] })
+      : makeVolcPayload({ locale, windows: [makeWatchWindow('weekly', { resetAt: nextWeekAt, remaining: 100 }), makeWatchWindow('monthly', { resetAt: nextMonthAt, remaining: 100 })] })
+    const harness = mountClient({ fetchImpl: async url => ({ json: async () => url.includes('refresh=1') ? fresh : initial }), clock })
+    await harness.mount('volcengine')
+    clock.t = Date.parse(resetAt) + 5000
+    harness.timers.find(timer => timer.ms === 30000).fn()
+    await harness.settle()
+    return toastsIn(harness)[0]
+  }
+  const zh = await runLabels({ locale: 'zh' })
+  assert.ok(zh && zh.textContent.includes('Agent Plan 周 额度已刷新 · 当前剩 100%'), zh?.textContent)
+  assert.ok(zh.textContent.includes('Agent Plan 月 额度已刷新 · 当前剩 100%'), zh.textContent)
+  assert.ok(!zh.textContent.includes('weekly') && !zh.textContent.includes('monthly'), 'zh 文案不应泄露原始窗口键')
+  const en = await runLabels({ locale: 'en' })
+  assert.ok(en && en.textContent.includes('Agent Plan Weekly quota refreshed · 100% left'), en?.textContent)
+  assert.ok(en.textContent.includes('Agent Plan Monthly quota refreshed · 100% left'), en.textContent)
+  assert.ok(!en.textContent.includes('weekly') && !en.textContent.includes('monthly'), 'en 文案不应泄露原始窗口键')
+  const enFail = await runLabels({ locale: 'en', fail: true })
+  assert.ok(enFail && enFail.textContent.includes('Agent Plan Weekly quota reset time reached'), enFail?.textContent)
+  assert.ok(enFail.textContent.includes('Agent Plan Monthly quota reset time reached'), enFail.textContent)
+})
+
+test('账号与凭据隔离：MISSING_CREDENTIALS 清空 targets/account 保留 mode/lang/notified；account.label 变更清空旧账号 targets', async () => {
+  // 1) MISSING_CREDENTIALS：清除 AK/SK 后旧目标不再弹窗
+  const clock = { t: Date.parse('2026-12-28T12:00:00.000Z') }
+  const resetAt = new Date(clock.t + 60000).toISOString()
+  const initial = makeVolcPayload({ windows: [makeWatchWindow('5h', { resetAt, remaining: 80 })] })
+  const missing = { ok: false, code: 'MISSING_CREDENTIALS', version: '1.5.1', route: ROUTE, config: { lowBalanceWarn: 20, locale: 'zh', showOtherPlans: false, notifyOnReset: 'all' } }
+  const storage = makeStorage({ [WATCH_KEY]: JSON.stringify({ targets: {}, notified: ['prev:key'], mode: 'all', lang: 'zh', account: null }) })
+  const harness = mountClient({ fetchImpl: async url => ({ json: async () => url.includes('refresh=1') ? missing : initial }), clock, storage })
+  await harness.mount('volcengine')
+  let saved = JSON.parse(storage.getItem(WATCH_KEY))
+  assert.equal(saved.account, 'AKLT…1234')
+  assert.ok(saved.targets['agent-plan:5h'])
+  findNode(harness.output, node => node.type === 'button').props.onClick()
+  await harness.settle()
+  findNode(harness.output, node => node.type === 'button' && collectText(node) === '刷新').props.onClick()
+  await harness.settle()
+  saved = JSON.parse(storage.getItem(WATCH_KEY))
+  assert.deepEqual(saved.targets, {}, 'MISSING_CREDENTIALS 应清空旧 targets')
+  assert.equal(saved.account, null, 'MISSING_CREDENTIALS 应清空 account')
+  assert.deepEqual(saved.notified, ['prev:key'], 'notified 应保留')
+  assert.equal(saved.mode, 'all')
+  assert.equal(saved.lang, 'zh')
+  const afterMissing = harness.fetchCalls.length
+  clock.t = Date.parse(resetAt) + 5000
+  harness.timers.find(timer => timer.ms === 30000).fn()
+  await harness.settle()
+  assert.equal(harness.fetchCalls.length, afterMissing, '清空目标后到点不应再校验')
+  assert.equal(toastsIn(harness).length, 0, '清除凭据后旧目标不应误弹')
+
+  // 2) 切换火山账号（脱敏 account.label 变更）：先清空旧账号 targets，不再追踪旧账号窗口
+  const clock2 = { t: Date.parse('2026-12-28T12:00:00.000Z') }
+  const earlyAt = new Date(clock2.t + 60000).toISOString()
+  const lateAt = new Date(clock2.t + 2 * 3600 * 1000).toISOString()
+  const initialA = makeVolcPayload({ windows: [makeWatchWindow('5h', { resetAt: earlyAt, remaining: 80 })] })
+  initialA.account = { ...initialA.account, label: 'AKLT…1111' }
+  const payloadB = makeVolcPayload({ windows: [makeWatchWindow('5h', { resetAt: lateAt, remaining: 50 })] })
+  payloadB.account = { ...payloadB.account, label: 'AKLT…2222' }
+  const storage2 = makeStorage()
+  const harness2 = mountClient({ fetchImpl: async url => ({ json: async () => url.includes('refresh=1') ? payloadB : initialA }), clock: clock2, storage: storage2 })
+  await harness2.mount('volcengine')
+  let saved2 = JSON.parse(storage2.getItem(WATCH_KEY))
+  assert.equal(saved2.account, 'AKLT…1111')
+  assert.equal(saved2.targets['agent-plan:5h'].resetAt, earlyAt)
+  findNode(harness2.output, node => node.type === 'button').props.onClick()
+  await harness2.settle()
+  findNode(harness2.output, node => node.type === 'button' && collectText(node) === '刷新').props.onClick()
+  await harness2.settle()
+  saved2 = JSON.parse(storage2.getItem(WATCH_KEY))
+  assert.equal(saved2.account, 'AKLT…2222')
+  assert.equal(saved2.targets['agent-plan:5h'].resetAt, lateAt, '旧账号目标应被清空并仅记录新账号窗口')
+  assert.equal(saved2.targets['agent-plan:5h'].minRemaining, 50)
+  assert.ok(!saved2.notified.includes(`agent-plan:5h:${earlyAt}`), '账号切换不应把旧账号未通知目标当作本账号刷新')
+  assert.equal(toastsIn(harness2).length, 0, '账号切换不应弹出旧账号的刷新提醒')
+  const afterRefresh = harness2.fetchCalls.length
+  clock2.t = Date.parse(earlyAt) + 5000 // 旧账号 resetAt 到点时刻；新账号 resetAt 尚未到
+  harness2.timers.find(timer => timer.ms === 30000).fn()
+  await harness2.settle()
+  assert.equal(harness2.fetchCalls.length, afterRefresh, '旧账号目标已被清空，不应触发校验')
+  assert.equal(toastsIn(harness2).length, 0)
+})
+
+test('浮窗 Esc 关闭与窄屏防溢出：toastRoot keydown Escape 调用 dismissToast；.arku-toast max-width 使用 min(340px, calc(100vw - 32px))', async () => {
+  const clock = { t: Date.parse('2026-12-28T12:00:00.000Z') }
+  const resetAt = new Date(clock.t + 60000).toISOString()
+  const freshResetAt = new Date(clock.t + 5 * 3600 * 1000).toISOString()
+  const initial = makeVolcPayload({ windows: [makeWatchWindow('5h', { resetAt, remaining: 80 })] })
+  const fresh = makeVolcPayload({ windows: [makeWatchWindow('5h', { resetAt: freshResetAt, remaining: 100 })] })
+  const harness = mountClient({ fetchImpl: async url => ({ json: async () => url.includes('refresh=1') ? fresh : initial }), clock })
+  await harness.mount('volcengine')
+  clock.t = Date.parse(resetAt) + 5000
+  harness.timers.find(timer => timer.ms === 30000).fn()
+  await harness.settle()
+  const toast = toastsIn(harness)[0]
+  assert.ok(toast)
+  // 窄屏防溢出 CSS（ensureStyle 注入的样式节点）
+  const styleNode = harness.document.head.children.find(node => node.id === 'arku-plan-usage-style')
+  assert.ok(styleNode, '应注入样式节点')
+  const css = styleNode.textContent
+  assert.ok(css.includes('max-width: min(340px, calc(100vw - 32px))'), 'toast 应使用窄屏防溢出 max-width')
+  // Esc 监听绑定在 toastRoot 上；非 Escape 不关闭
+  const keydown = toast._listeners?.keydown
+  assert.ok(Array.isArray(keydown) && keydown.length >= 1, 'toastRoot 应绑定 keydown 监听')
+  keydown[0]({ key: 'Enter', preventDefault() {} })
+  assert.equal(toastsIn(harness).length, 1, '非 Escape 键不应关闭浮窗')
+  let prevented = false
+  keydown[0]({ key: 'Escape', preventDefault() { prevented = true } })
+  assert.equal(toastsIn(harness).length, 0, '焦点在浮窗内按 Escape 应关闭浮窗')
+  assert.equal(prevented, true)
 })

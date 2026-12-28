@@ -4,6 +4,19 @@
 
 （暂无）
 
+## [1.5.1] - 2026-12-28
+
+### Fixed
+- 重置监控器：停留在火山模型时组件刷新先拿到新周期，`observe(payload)` 现检测 `resetAt` 向前滚动（跳过 `item.stale === true`）：旧周期此前未通知、`now - oldResetAt <= 24h` 且满足当前 mode 门槛（`low` → `old.minRemaining <= 20`；`all` → `old.minRemaining < 100`；`off` 不触发）时，立即写入 `notified`（上限 64 条）并记录为已确认刷新条目；写入新周期 `state.targets` 并 `persist()` 后直接调用 `presentDue` 弹出刷新浮窗，不再额外发 `refresh=1` 校验。与 `check()` → `resolveDue()` 预先写入的 `notified` 键协同去重，不重复弹窗。
+- `observe(payload)` 与 `freshWindowsFrom(payload)` 显式跳过 `item.stale === true` 的旧快照条目，避免污染跟踪状态或冒充已刷新数据；`resolveDue` 仅在返回 `fresh.resetAt !== target.resetAt || fresh.remaining > target.minRemaining` 时视为真实刷新，否则 `fresh = null` 优雅降级为「已到重置时间 / quota reset time reached」，绝不出现「已刷新 · 当前剩 0%」的自相矛盾文案；并移除 `resolveDue` 对 `state.targets` 的重复写入，由有效非 stale 响应的 `observe(payload)` 统一维护。
+- 浮窗文案 `toastLineText(entry, L)` 先通过 `L.windowLabels[entry.windowLabel] ?? entry.windowLabel` 映射窗口标签再传给 `toastRefreshed` / `toastReached`：中文 weekly / monthly 为「周 / 月」，英文为「Weekly / Monthly」，修复 weekly / monthly 弹窗中英混杂（`windowLabels` 同步更新）。
+- 监控状态新增脱敏 `account: string | null`（仅保存 `payload.account?.label`，绝不存 AK/SK）：收到 `payload.code === 'MISSING_CREDENTIALS'` 时清空 `state.targets = {}` 与 `state.account = null` 并落盘（保留 `mode` / `lang` / `notified`），避免清除凭据后旧目标 24h 内误弹；有效火山响应的脱敏账号标签与非空旧 `state.account` 不一致时先清空旧账号 `targets` 再记录新账号窗口。
+- 浮窗 `.arku-toast` 的 `max-width` 改为 `min(340px, calc(100vw - 32px))` 防窄屏溢出；`toastRoot` 绑定 `keydown` 监听，焦点在浮窗内按 `Escape` 调用 `dismissToast()` 关闭。
+
+### Changed
+- README 中英「复制诊断 / Copy diagnostics」字段说明补齐 `showOtherPlans`、`notifyOnReset` 与 `host` 行的 `dshVersion`（缺失 `none`）。
+- 测试 126 → 132 项：新增停留在火山模型时周期前滚直接弹窗且无二次校验 / 后续 check 不重复、校验返回 stale 旧快照或相同 resetAt 且余量未增时降级、weekly / monthly 双语标签（刷新与降级）、`MISSING_CREDENTIALS` 清空目标与 `account.label` 切换隔离、Escape 关闭浮窗与窄屏 `max-width`，以及 v1.5.1 版本 / 市场索引 / 文档同步校验。
+
 ## [1.5.0] - 2026-12-28
 
 ### Added

@@ -23,7 +23,7 @@ window.__ModuleLoader__.load({
         balanceNoBilling: '余额·缺账单权限',
         updated: time => `更新 ${time}`,
         tagVolc: '火山方舟',
-        windowLabels: { '5h': '5h', daily: '今日', weekly: '近1周', monthly: '近1月', session: '5h' },
+        windowLabels: { '5h': '5h', daily: '今日', weekly: '周', monthly: '月', session: '5h' },
         dailyExhaustedSuffix: ' · 日限额已用尽',
         dailyLeft: (left, quota, reset) => `日限额剩 ${left} / ${quota}${reset}`,
         resetAfter: dur => ` · ${dur} 后重置`,
@@ -112,7 +112,7 @@ window.__ModuleLoader__.load({
         balanceNoBilling: 'Bal · no billing access',
         updated: time => `Updated ${time}`,
         tagVolc: 'Volcengine Ark',
-        windowLabels: { '5h': '5h', daily: 'Today', weekly: '7d', monthly: '30d', session: '5h' },
+        windowLabels: { '5h': '5h', daily: 'Today', weekly: 'Weekly', monthly: 'Monthly', session: '5h' },
         dailyExhaustedSuffix: ' · daily limit used up',
         dailyLeft: (left, quota, reset) => `Daily left ${left} / ${quota}${reset}`,
         resetAfter: dur => ` · ${dur} reset`,
@@ -575,7 +575,7 @@ window.__ModuleLoader__.load({
 .arku-error { color: var(--dsw-alias-state-error-primary); font-size: 11px; line-height: 16px; overflow-wrap: anywhere; margin: 0; }
 .arku-note { margin: 0; color: var(--dsw-alias-label-tertiary); font-size: 11px; line-height: 16px; }
 .arku-session { margin: 12px 0 0; color: var(--dsw-alias-label-tertiary); font-size: 11px; line-height: 16px; overflow-wrap: anywhere; }
-.arku-toast { position: fixed; right: 16px; bottom: 16px; z-index: 1200; max-width: 340px; box-sizing: border-box; display: flex; align-items: flex-start; gap: 10px; padding: 12px 14px; border: 0.5px solid var(--dsw-alias-border-l2); border-radius: var(--dsw-radius-lg); background: var(--dsw-alias-bg-l2); box-shadow: var(--dsw-alias-shadow-md); color: var(--dsw-alias-label-primary); font-size: 12px; line-height: 18px; }
+.arku-toast { position: fixed; right: 16px; bottom: 16px; z-index: 1200; max-width: min(340px, calc(100vw - 32px)); box-sizing: border-box; display: flex; align-items: flex-start; gap: 10px; padding: 12px 14px; border: 0.5px solid var(--dsw-alias-border-l2); border-radius: var(--dsw-radius-lg); background: var(--dsw-alias-bg-l2); box-shadow: var(--dsw-alias-shadow-md); color: var(--dsw-alias-label-primary); font-size: 12px; line-height: 18px; }
 .arku-toast-icon { flex: none; display: inline-flex; margin-top: 1px; color: var(--dsw-alias-state-business-primary); }
 .arku-toast-icon svg { width: 14px; height: 14px; display: block; }
 .arku-toast-body { min-width: 0; display: flex; flex-direction: column; gap: 4px; }
@@ -819,7 +819,7 @@ window.__ModuleLoader__.load({
       return null
     }
 
-    const emptyWatchState = () => ({ targets: {}, notified: [], mode: 'all', lang: null })
+    const emptyWatchState = () => ({ targets: {}, notified: [], mode: 'all', lang: null, account: null })
     const normalizeWatchState = parsed => {
       const next = emptyWatchState()
       if (!parsed || typeof parsed !== 'object') return next
@@ -843,6 +843,7 @@ window.__ModuleLoader__.load({
       next.notified = Array.isArray(parsed.notified) ? parsed.notified.filter(item => typeof item === 'string').slice(-RESET_NOTIFIED_MAX) : []
       next.mode = ['off', 'low', 'all'].includes(parsed.mode) ? parsed.mode : 'all'
       next.lang = parsed.lang === 'zh' || parsed.lang === 'en' ? parsed.lang : null
+      next.account = typeof parsed.account === 'string' && parsed.account.trim() ? parsed.account.trim() : null
       return next
     }
 
@@ -867,7 +868,14 @@ window.__ModuleLoader__.load({
 
       const currentLang = () => state.lang === 'zh' || state.lang === 'en' ? state.lang : resolveLang(null, doc, nav)
 
-      /** 记录 / 更新已订阅窗口跟踪项；也同步最近一次 mode（notifyOnReset）与 lang（非火山响应只更新两者）。 */
+      /**
+       * 记录 / 更新已订阅窗口跟踪项；同步最近 mode（notifyOnReset）、lang 与脱敏账号标签。
+       * - MISSING_CREDENTIALS：清空旧目标与账号（保留 mode / lang / notified）。
+       * - 火山有效响应且脱敏账号标签变更：先清空旧账号目标再记录新账号窗口。
+       * - 同一窗口 resetAt 向前滚动且旧周期未通知 / 未超 24h / 满足 mode 门槛：立即写入 notified，
+       *   写入新周期目标并落盘后直接 presentDue（不再额外发 refresh=1 校验）。
+       * - item.stale === true 的旧快照条目全部跳过，不污染跟踪状态。
+       */
       const observe = payload => {
         if (!payload || typeof payload !== 'object') return
         let dirty = false
@@ -878,29 +886,64 @@ window.__ModuleLoader__.load({
         }
         const lang = resolveLang(payload, doc, nav)
         if ((lang === 'zh' || lang === 'en') && state.lang !== lang) { state.lang = lang; dirty = true }
+        // 清除 AK/SK：旧目标失效（保留 mode / lang / notified；重新配置后由新响应重建目标）
+        if (payload.code === 'MISSING_CREDENTIALS') {
+          if (Object.keys(state.targets).length > 0 || state.account !== null) { state.targets = {}; state.account = null; dirty = true }
+          persist()
+          return
+        }
         if (payload.ok !== true || payload.route?.volcengine !== true) { if (dirty) persist(); return }
         const provider = typeof payload.route?.provider === 'string' ? payload.route.provider : ''
+        // 账号隔离：仅保存 / 比对已脱敏的账号掩码标签（payload.account.label），绝不存 AK/SK
+        const accountLabel = typeof payload.account?.label === 'string' && payload.account.label.trim() ? payload.account.label.trim() : null
+        if (accountLabel) {
+          if (state.account && state.account !== accountLabel) { state.targets = {}; dirty = true } // 切换了火山账号：清空旧账号目标
+          if (state.account !== accountLabel) { state.account = accountLabel; dirty = true }
+        }
         const now = Date.now()
+        const mode = state.mode === 'off' || state.mode === 'low' || state.mode === 'all' ? state.mode : 'all'
         const plans = []
         if (Array.isArray(payload.items)) plans.push(...payload.items)
         if (cfg.showOtherPlans === true && Array.isArray(payload.otherPlans)) plans.push(...payload.otherPlans)
+        const rolledOver = []
         for (const item of plans) {
-          if (!item || item.error || item.subscribed === false) continue
+          if (!item || item.error || item.subscribed === false || item.stale === true) continue
           for (const window of Array.isArray(item.windows) ? item.windows : []) {
             if (!window || !RESET_WATCH_WINDOWS.includes(window.label)) continue
-            if (typeof window.resetAt !== 'string' || !Number.isFinite(Date.parse(window.resetAt))) continue
+            const newResetMs = typeof window.resetAt === 'string' ? Date.parse(window.resetAt) : NaN
+            if (!Number.isFinite(newResetMs)) continue
             const remaining = remainingPercentOf(window)
             if (remaining == null) continue
             const key = `${item.product}:${window.label}`
             const old = state.targets[key]
+            if (old && old.resetAt !== window.resetAt) {
+              const oldResetMs = Date.parse(old.resetAt)
+              if (Number.isFinite(oldResetMs) && newResetMs > oldResetMs) {
+                // 周期向前滚动：旧周期此前未通知且仍新鲜、满足当前策略门槛 → 直接确认为已刷新
+                const notifiedKey = `${item.product}:${window.label}:${old.resetAt}`
+                const oldMin = Number(old.minRemaining)
+                const qualifies = mode === 'low' ? oldMin <= 20 : mode === 'all' ? oldMin < 100 : false
+                if (!state.notified.includes(notifiedKey) && now - oldResetMs <= RESET_STALE_MS && qualifies) {
+                  state.notified.push(notifiedKey)
+                  if (state.notified.length > RESET_NOTIFIED_MAX) state.notified = state.notified.slice(-RESET_NOTIFIED_MAX)
+                  rolledOver.push({
+                    key: notifiedKey,
+                    label: typeof item.label === 'string' && item.label ? item.label : item.product,
+                    windowLabel: window.label,
+                    fresh: { remaining, resetAt: window.resetAt },
+                  })
+                  dirty = true
+                }
+              }
+            }
             const samePeriod = Boolean(old) && old.resetAt === window.resetAt
-            const oldMin = samePeriod && Number.isFinite(Number(old.minRemaining)) ? Number(old.minRemaining) : remaining
+            const oldMinValue = samePeriod && Number.isFinite(Number(old.minRemaining)) ? Number(old.minRemaining) : remaining
             state.targets[key] = {
               product: item.product,
               label: typeof item.label === 'string' && item.label ? item.label : item.product,
               windowLabel: window.label,
               resetAt: window.resetAt,
-              minRemaining: samePeriod ? Math.min(oldMin, remaining) : remaining,
+              minRemaining: samePeriod ? Math.min(oldMinValue, remaining) : remaining,
               provider,
               updatedAt: now,
             }
@@ -908,6 +951,7 @@ window.__ModuleLoader__.load({
           }
         }
         if (dirty) persist()
+        if (rolledOver.length) presentDue(rolledOver)
       }
 
       const domNode = (tag, className, text) => {
@@ -921,9 +965,12 @@ window.__ModuleLoader__.load({
         toastRoot = null
         toastEntries.clear()
       }
-      const toastLineText = (entry, L) => entry.refreshed && entry.remaining != null
-        ? L.toastRefreshed(entry.label, entry.windowLabel, fmtPercent(entry.remaining))
-        : L.toastReached(entry.label, entry.windowLabel)
+      const toastLineText = (entry, L) => {
+        const win = L.windowLabels[entry.windowLabel] ?? entry.windowLabel
+        return entry.refreshed && entry.remaining != null
+          ? L.toastRefreshed(entry.label, win, fmtPercent(entry.remaining))
+          : L.toastReached(entry.label, win)
+      }
       /** 常驻应用内浮窗：同一根节点合并旧 / 新条目，不自动消失，仅手动关闭按钮（知道了 / ×）才移除。 */
       const renderToast = () => {
         if (disposed || !doc || !doc.body) return
@@ -934,6 +981,8 @@ window.__ModuleLoader__.load({
           toastRoot = domNode('div', 'arku-toast')
           toastRoot.setAttribute('role', 'status')
           toastRoot.setAttribute('aria-live', 'polite')
+          // 焦点在浮窗内按 Escape 关闭（keydown 从内部按钮冒泡到根节点）
+          toastRoot.addEventListener('keydown', event => { if (event?.key === 'Escape') { event.preventDefault?.(); dismissToast() } })
         }
         // 重建内容：只用 createElement + textContent（不写入 HTML 字符串）；沿用同一根节点避免多张浮窗重叠
         toastRoot.textContent = ''
@@ -992,7 +1041,7 @@ window.__ModuleLoader__.load({
         if (Array.isArray(payload.items)) plans.push(...payload.items)
         if (Array.isArray(payload.otherPlans)) plans.push(...payload.otherPlans)
         for (const item of plans) {
-          if (!item || item.error || item.subscribed === false || !Array.isArray(item.windows)) continue
+          if (!item || item.error || item.subscribed === false || item.stale === true || !Array.isArray(item.windows)) continue
           for (const window of item.windows) {
             if (!window || !RESET_WATCH_WINDOWS.includes(window.label)) continue
             const remaining = remainingPercentOf(window)
@@ -1010,16 +1059,16 @@ window.__ModuleLoader__.load({
         for (const payload of responses.values()) { if (payload && payload.ok === true) observe(payload) }
         const resolved = due.map(target => {
           const payload = responses.get(target.provider) ?? null
-          const fresh = payload ? (freshWindowsFrom(payload).get(`${target.product}:${target.windowLabel}`) ?? null) : null
+          let fresh = payload ? (freshWindowsFrom(payload).get(`${target.product}:${target.windowLabel}`) ?? null) : null
+          // 仅当返回的是真实新周期（resetAt 变化）或余量确有回升时才视为「已刷新」；否则降级为「已到重置时间」。
+          // 有效的非 stale 响应已由上面的 observe(payload) 统一维护 state.targets，此处不再重复写入。
           if (fresh) {
-            state.targets[`${target.product}:${target.windowLabel}`] = {
-              product: target.product, label: target.label, windowLabel: target.windowLabel,
-              resetAt: fresh.resetAt || target.resetAt, minRemaining: fresh.remaining, provider: target.provider, updatedAt: Date.now(),
-            }
+            const advanced = typeof fresh.resetAt === 'string' && fresh.resetAt !== target.resetAt
+            const gained = fresh.remaining > Number(target.minRemaining)
+            if (!advanced && !gained) fresh = null
           }
           return { ...target, fresh }
         })
-        persist()
         return resolved
       }
       const check = () => {

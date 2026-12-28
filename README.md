@@ -126,7 +126,7 @@ dsh plugin --profile <profile> add ./dsh-ark-plan-usage-<版本>.tgz
 - 点击外部或按 **Esc** 关闭浮层；设置展开 / 收起时浮层自动重新定位。
 - **界面语言**：内置中文 / English 双语；按 `locale` 配置（`zh` / `en` / `auto`）→ `document.documentElement.lang` → `navigator.language` 的顺序解析，`zh` 开头用中文、其余英文；数字格式随语言切换（`zh-CN` / `en-US`）。
 - **保存前防呆**：`保存` 前若最终 AccessKey ID（输入框或粘贴拆出的 `accessKeyId`）以 `ark-` 开头（忽略大小写），或粘贴框里只有一个 `ark-…` 推理 Key，则直接阻止保存、不写入凭据库，并提示改用 IAM 子用户 AccessKey。
-- **复制诊断**（设置面板，`测试连接` 旁）：点击「复制诊断 / Copy diagnostics」把脱敏文本写入剪贴板并提示成功；剪贴板不可用或被拒绝时给出优雅失败提示（不抛异常）。诊断文本字段：`version`、`lang`、`route: provider/mode/tag`、`account: label/source`、`config: lowBalanceWarn/locale`、`host: configSource=configEditor|legacy|none, credService=prop|remote:credentials|remote.credentials|none`（只读宿主适配诊断，不含敏感数据）、`test.ark` / `test.billing` 的 `code (status)`、`error` 错误码列表（`none` 表示无）。
+- **复制诊断**（设置面板，`测试连接` 旁）：点击「复制诊断 / Copy diagnostics」把脱敏文本写入剪贴板并提示成功；剪贴板不可用或被拒绝时给出优雅失败提示（不抛异常）。诊断文本字段：`version`、`lang`、`route: provider/mode/tag`、`account: label/source`、`config: lowBalanceWarn/locale/showOtherPlans/notifyOnReset`、`host: configSource=configEditor|legacy|none, credService=prop|remote:credentials|remote.credentials|none, dshVersion=<version>|none`（只读宿主适配诊断，不含敏感数据）、`test.ark` / `test.billing` 的 `code (status)`、`error` 错误码列表（`none` 表示无）。
 - 数据更新：成功结果缓存 60 秒；插件显示时每 5 分钟轮询、30 秒更新倒计时；页面不可见（后台）时暂停轮询与倒计时，切回前台立即更新倒计时并调用 `load(false)`（由 Host 按配置的 `cacheSeconds` 决定命中缓存或重新拉取）。倒计时归零（`resetAt` 跨过当前时间）后自动补刷一次并短暂显示「已刷新」。Plan 与余额并行请求、并发去重（同一签名含 `accountKey`、`route.mode`、`region`、`openApiHost` 的进行中请求复用）。PayGo 路由仅查询余额、跳过套餐查询。网络 / 上游失败保留上次成功快照并提示「更新失败，显示 MM-DD HH:mm 的快照」；401/403 等确定性错误直接显示，不用旧数据掩盖；未配置凭据时不会显示假 ¥0。
 
 ## 常见问题（Troubleshooting）
