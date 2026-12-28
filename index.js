@@ -208,26 +208,57 @@ export async function apply(ctx, config) {
     locale: ['zh', 'en'].includes(read(config.locale)) ? read(config.locale) : 'auto',
   })
 
+  /** 递归解包 volatile 配置（SyncedConfigRef 带 .get()）；数组 / 普通对象逐层展开。 */
+  const plainConfig = value => {
+    if (value && typeof value.get === 'function') return plainConfig(value.get())
+    if (Array.isArray(value)) return value.map(plainConfig)
+    if (value && typeof value === 'object') return Object.fromEntries(Object.entries(value).map(([key, child]) => [key, plainConfig(child)]))
+    return value
+  }
+
+  /**
+   * 只读获取其它已安装插件的有效配置（读不到返回 null，绝不抛错）。
+   * - DSH 0.4+：`ctx.get('configEditor').configuration()` 返回 `{ entry, inherited, override }`；
+   *   `entry.options.name` 为模块包名，`entry.fiber.effectiveConfig` 为补全默认值后的生效配置（volatile 字段是带 .get() 的引用）。
+   * - 旧版 DSH / 测试桩：保留 `ctx.config?.resolveConfigByPackage(name)` 读取途径。
+   */
+  const pluginConfigOf = names => {
+    const list = Array.isArray(names) ? names : [names]
+    try {
+      const editor = typeof ctx.get === 'function' ? ctx.get('configEditor') : null
+      const rows = typeof editor?.configuration === 'function' ? editor.configuration() : null
+      if (Array.isArray(rows)) {
+        for (const row of rows) {
+          const name = row?.entry?.options?.name
+          if (!list.includes(name)) continue
+          let effective
+          try { effective = row.entry.fiber?.effectiveConfig } catch { effective = undefined }
+          const raw = effective !== undefined && effective !== null ? plainConfig(effective) : plainConfig(row.entry.options.config ?? {})
+          if (raw && typeof raw === 'object') return raw
+        }
+      }
+    } catch { /* 继续尝试旧途径 */ }
+    for (const name of list) {
+      try {
+        const synced = ctx.config?.resolveConfigByPackage?.(name)
+        const value = typeof synced?.get === 'function' ? synced.get() : synced
+        if (value && typeof value === 'object') return value
+      } catch { /* 换下一个名字 */ }
+    }
+    return null
+  }
+
   /** 官方插件的接入模式（paygo / agent-plan / coding-plan），读不到时为 null。 */
   const officialMode = () => {
-    try {
-      const synced = ctx.config?.resolveConfigByPackage?.('dsh-volcengine-plugin')
-      const value = typeof synced?.get === 'function' ? synced.get() : synced
-      const mode = value?.accessMode
-      return mode === 'agent-plan' || mode === 'coding-plan' || mode === 'paygo' ? mode : null
-    } catch { return null }
+    const value = pluginConfigOf('dsh-volcengine-plugin')
+    const mode = value?.accessMode
+    return mode === 'agent-plan' || mode === 'coding-plan' || mode === 'paygo' ? mode : null
   }
 
   /** llm-pi-ai 的 providers 表（arkcli-* / 旧版 ark-*-cn / 自定义路由）。 */
   const piProviders = () => {
-    for (const name of ['@deepseek-ai/dsh-llm-pi-ai', 'llm-pi-ai']) {
-      try {
-        const synced = ctx.config?.resolveConfigByPackage?.(name)
-        const value = typeof synced?.get === 'function' ? synced.get() : synced
-        if (value?.providers && typeof value.providers === 'object') return value.providers
-      } catch { /* 换下一个名字 */ }
-    }
-    return null
+    const value = pluginConfigOf(['@deepseek-ai/dsh-llm-pi-ai', 'llm-pi-ai'])
+    return value?.providers && typeof value.providers === 'object' ? value.providers : null
   }
 
   /** 从环境变量别名对里读一组 AK/SK（launch 环境；同一对都设置才算，不落日志）。 */

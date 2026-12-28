@@ -230,3 +230,25 @@ test('社区健康文件：CODE_OF_CONDUCT.md 与 PR 模板内容齐全、不含
   }
   assert.ok(!pkg.files.some(file => file.startsWith('.github') || file.startsWith('CODE_OF_CONDUCT') || file.startsWith('CONTRIBUTING')), 'files 不应包含任何社区 / GitHub 文件')
 })
+
+test('DSH 兼容性清单：engines.dsh 放宽至覆盖 0.4.0-rc.1（保留 0.3.0-rc.4），市场索引 / README / CHANGELOG 同步', () => {
+  // DSH 的兼容性检查（dsh-app-boot/src/plugin-compatibility.ts）使用 semver.satisfies(runtime, range, { includePrerelease: true })；
+  // 该模式下 `>=0.3.0-rc.4 <0.5.0-0` 接受 0.4.0-rc.1 / 0.4.0-alpha.1 / 0.4.x 稳定版，拒绝 <0.3.0-rc.4 与 0.5.0-*。
+  assert.equal(pkg.engines.dsh, '>=0.3.0-rc.4 <0.5.0-0')
+  assert.ok(!pkg.engines.dsh.includes('<0.4.0-0'), '旧上限 <0.4.0-0 会拒绝 0.4.0-rc.1')
+  const market = JSON.parse(read('market/index.json'))
+  const version = market.plugins[0].versions[0]
+  assert.equal(version.version, pkg.version)
+  assert.equal(version.engines.dsh, pkg.engines.dsh, 'market/index.json 的 engines.dsh 应与 package.json 一致')
+  for (const file of ['README.md', 'README.en.md']) {
+    const text = read(file)
+    assert.ok(text.includes('0.4.0-rc.1'), `${file} 应说明已适配 0.4.0-rc.1`)
+    assert.ok(text.includes('<0.5.0-0'), `${file} 应写明新的 engines.dsh 上限`)
+    assert.ok(!text.includes('<0.4.0-0'), `${file} 不应残留旧的引擎上限`)
+    assert.ok(!/仅在 DSH 0\.3\.0-rc\.4 上实测|仅在 0\.3\.0-rc\.4 实测|Tested on DSH 0\.3\.0-rc\.4 only|tested on 0\.3\.0-rc\.4 only/.test(text), `${file} 不应再声称仅 0.3.0-rc.4 实测`)
+  }
+  const changelog = read('CHANGELOG.md')
+  assert.ok(changelog.includes('## [1.3.1] - 2026-12-28'))
+  assert.ok(changelog.includes('configEditor.configuration()'))
+  assert.ok(changelog.includes('remote:credentials'))
+})

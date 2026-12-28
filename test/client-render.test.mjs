@@ -39,7 +39,7 @@ function findNode(node, predicate) {
 function depsEqual(a, b) { return a.length === b.length && a.every((value, index) => Object.is(value, b[index])) }
 
 /** 构造组件挂载环境：vm 沙箱 + React 最小实现 + 可编程 fetch。 */
-function mountClient({ fetchImpl, htmlLang = '', navLanguage = '', tokenUsage = null, clipboard }) {
+function mountClient({ fetchImpl, htmlLang = '', navLanguage = '', tokenUsage = null, clipboard, ctxMode = 'prop' }) {
   const states = []
   const refs = []
   const memoRef = { key: null, fn: null }
@@ -112,13 +112,23 @@ function mountClient({ fetchImpl, htmlLang = '', navLanguage = '', tokenUsage = 
   vm.runInNewContext(clientCode, sandbox, { filename: 'client.js' })
 
   let render = null
-  definition.factory(name => name === 'react' ? ReactStub : { createPortal: node => node }).apply({
-    remote: { credentials: { set: async (ref, value2) => { credCalls.push([ref, value2]) }, unset: async () => {} } },
-    slots: {
-      inject(_name, fn) { fn() },
-      register(_reg, value) { render = value; return () => {} },
-    },
-  })
+  const credentialsService = { set: async (ref, value2) => { credCalls.push([ref, value2]) }, unset: async () => {} }
+  const slotsStub = {
+    inject(_name, fn) { fn() },
+    register(_reg, value) { render = value; return () => {} },
+  }
+  const pluginModule = definition.factory(name => name === 'react' ? ReactStub : { createPortal: node => node })
+  assert.equal(typeof pluginModule.apply, 'function')
+  // DSH 0.4.0-rc.1 的 Cordis 关联服务键为 remote:credentials；0.3.x 为 remote.credentials。
+  // ctxMode 选择宿主如何把凭据服务暴露给插件（无论哪种，属性访问仍是 ctx.remote.credentials）。
+  const ctxStub = ctxMode === 'colon'
+    ? { slots: slotsStub, get: key => key === 'remote:credentials' ? credentialsService : undefined }
+    : ctxMode === 'dot'
+      ? { slots: slotsStub, get: key => key === 'remote.credentials' ? credentialsService : undefined }
+      : ctxMode === 'none'
+        ? { slots: slotsStub }
+        : { slots: slotsStub, remote: { credentials: credentialsService } }
+  pluginModule.apply(ctxStub)
   assert.equal(typeof render, 'function')
 
   function renderOnce() {
@@ -159,6 +169,7 @@ function mountClient({ fetchImpl, htmlLang = '', navLanguage = '', tokenUsage = 
     get credCalls() { return credCalls },
     get fetchCalls() { return fetchCalls },
     get clipboardWrites() { return clipboardWrites },
+    get inject() { return [...pluginModule.inject] },
     get document() { return sandbox.document },
     get output() { return output },
     async settle() { await settle() },
@@ -776,4 +787,38 @@ test('复制诊断降级：剪贴板不可用 / 写入被拒绝时给出双语 n
   // writeText throws（权限拒绝）
   const deniedEn = await openAndCopy({ locale: 'en', clipboard: { writeText: async () => { throw new Error('denied') } } })
   assert.ok(collectText(deniedEn.output).includes('Copy failed: clipboard unavailable — check browser permissions and try again'))
+})
+
+test('client inject 与凭据服务解析：兼容 0.4+ remote:credentials 与 0.3.x remote.credentials，两代拼写均不写进 inject', async () => {
+  const probe = mountClient({ fetchImpl: fetchServing(FULL_PAYLOAD) })
+  assert.deepEqual(probe.inject, ['slots', 'remote'])
+  assert.ok(!probe.inject.some(key => key.includes('credentials')), '关联子服务键代际有差异，应使用时探测而非静态 inject')
+
+  const saveVia = async ctxMode => {
+    const harness = mountClient({ fetchImpl: fetchServing(FULL_PAYLOAD), ctxMode })
+    await harness.mount('volcengine')
+    findNode(harness.output, node => node.type === 'button').props.onClick()
+    await harness.settle()
+    findNode(harness.output, node => node.type === 'button' && collectText(node) === '设置').props.onClick()
+    await harness.settle()
+    findNode(harness.output, node => node.type === 'input' && node.props?.placeholder === 'AK:SK 或分两行粘贴').props.onChange({ target: { value: 'AKLTcompat0001:secretcompat001' } })
+    await harness.settle()
+    findNode(harness.output, node => node.type === 'button' && String(node.props?.className ?? '').includes('arku-button--primary')).props.onClick()
+    await harness.settle()
+    return harness
+  }
+  const expectedCalls = [['ARK_ACCESS_KEY_ID', 'AKLTcompat0001'], ['ARK_ACCESS_KEY_SECRET', 'secretcompat001']]
+  // 0.4.0-rc.1（Cordis 关联服务键 remote:credentials）：仅 ctx.get('remote:credentials') 可用
+  const colon = await saveVia('colon')
+  assert.deepEqual([...colon.credCalls], expectedCalls)
+  // 0.3.x（remote.credentials）：仅 ctx.get('remote.credentials') 可用
+  const dot = await saveVia('dot')
+  assert.deepEqual([...dot.credCalls], expectedCalls)
+  // 属性访问 ctx.remote.credentials（现有宿主 / 测试默认途径）
+  const prop = await saveVia('prop')
+  assert.deepEqual([...prop.credCalls], expectedCalls)
+  // 两代均不可用：优雅双语 notice、不抛异常、不写入
+  const none = await saveVia('none')
+  assert.equal(none.credCalls.length, 0)
+  assert.ok(collectText(none.output).includes('保存失败：凭据服务不可用（remote.credentials 未挂载）'), collectText(none.output))
 })

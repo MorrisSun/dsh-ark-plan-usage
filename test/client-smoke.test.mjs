@@ -37,7 +37,10 @@ test('client 模块可装载：id 正确，只 require react / react-dom，导�
   })
   assert.deepEqual(seen.sort(), ['react', 'react-dom'])
   // vm 沙箱里创建的数组原型来自另一 realm，展开后按值比较。
-  assert.deepEqual([...mod.inject], ['slots', 'remote', 'remote.credentials'])
+  // 0.4.0-rc.1 起 Cordis 关联服务键为 remote:<namespace>（0.3.x 为 remote.<namespace>）；
+  // 两代拼写不可互通，因此 inject 只保留两代都稳定的顶层服务，凭据子服务在点击保存 / 清除时惰性探测（见 client-render 测试）。
+  assert.deepEqual([...mod.inject], ['slots', 'remote'])
+  assert.ok(!mod.inject.some(key => key.includes('credentials')), '不应把带代际差异的关联服务键写进 inject')
   assert.equal(typeof mod.apply, 'function')
 })
 

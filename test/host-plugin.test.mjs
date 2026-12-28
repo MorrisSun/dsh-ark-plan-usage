@@ -57,7 +57,7 @@ function createFetchMock() {
 }
 
 /** 构造 mock ctx + config；snapshotFile 指向临时目录，绝不触碰真实 ~/.dsh。 */
-function createHarness({ officialAccessMode = null, piProviders = null, env = {}, credentialStore = null } = {}) {
+function createHarness({ officialAccessMode = null, piProviders = null, env = {}, credentialStore = null, configEditor = null } = {}) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'arku-host-test-'))
   const routes = []
   const ctx = {
@@ -67,7 +67,11 @@ function createHarness({ officialAccessMode = null, piProviders = null, env = {}
       if (piProviders && (name === '@deepseek-ai/dsh-llm-pi-ai' || name === 'llm-pi-ai')) return { providers: piProviders }
       return null
     } },
-    get(name) { return name === 'credentials' ? credentialStore : undefined },
+    get(name) {
+      if (name === 'credentials') return credentialStore
+      if (name === 'configEditor') return configEditor // DSH 0.4.0-rc.1：ConfigEditor 服务（configuration() 读其它插件生效配置）
+      return undefined
+    },
     logger: { info: () => {} },
     effect() {},
     inject(deps, fn) { fn({ effect: () => {}, webServer: { register: def => routes.push(def) } }) },
@@ -551,6 +555,65 @@ test('响应透传插件版本号 version：ok / MISSING_CREDENTIALS / 非火山
     assert.equal(nonVolc.payload.ok, true)
     assert.equal(nonVolc.payload.version, pkgVersion)
     assert.equal(mock.calls.length, 3, '仅 ok 分支的 3 次上游调用，其余分支不应发请求')
+  } finally {
+    globalThis.fetch = originalFetch
+  }
+})
+
+test('0.4.0-rc.1 配置读取：configEditor.configuration() 的生效配置（volatile 引用）驱动官方 accessMode 标签与 llm-pi-ai 自定义路由', async () => {
+  const mock = createFetchMock()
+  const originalFetch = globalThis.fetch
+  globalThis.fetch = mock.fetch
+  try {
+    const rows = [
+      // DSH 0.4.0-rc.1 ConfigEditor.configuration() 行形状：entry.options.name 为模块名；
+      // entry.fiber.effectiveConfig 是补全默认值后的生效配置，volatile 字段为带 .get() 的引用。
+      {
+        entry: { options: { id: 'llm-volcengine', name: 'dsh-volcengine-plugin', config: {} }, fiber: { effectiveConfig: { accessMode: { get: () => 'agent-plan' }, planProfiles: {} } } },
+        inherited: {}, override: {}, inserted: true,
+      },
+      {
+        // 未激活 / 无 fiber 的行：回退 entry.options.config（普通对象）
+        entry: { options: { id: 'llm-pi-ai', name: '@deepseek-ai/dsh-llm-pi-ai', config: { providers: { 'my-ark-route': { baseURL: 'https://ark.cn-beijing.volces.com/api/plan/v3' } } } } },
+        inherited: {}, override: {}, inserted: false,
+      },
+    ]
+    // 注意：这里不设置 officialAccessMode / piProviders（旧 ctx.config 途径为 null），验证 0.4 新途径单独生效
+    const harness = createHarness({ env: { ARK_ACCESS_KEY_ID: 'AKLTaaaaaaaa1234', ARK_ACCESS_KEY_SECRET: 'sk-1' }, configEditor: { configuration: () => rows } })
+    const { resource } = await applyOnce(harness)
+    // 官方 provider（volcengine）：按 configEditor 读到的 accessMode 打 Agent Plan 标签
+    const official = await getPayload(harness, resource)
+    assert.equal(official.payload.ok, true)
+    assert.equal(official.payload.route.volcengine, true)
+    assert.equal(official.payload.route.mode, 'agent-plan')
+    assert.equal(official.payload.route.tag, 'Agent Plan')
+    // 自定义 llm-pi-ai provider：providers[id].baseURL 路径 /api/plan → agent-plan
+    const custom = await getPayload(harness, resource, { provider: 'my-ark-route' })
+    assert.equal(custom.payload.route.volcengine, true)
+    assert.equal(custom.payload.route.mode, 'agent-plan')
+    assert.equal(custom.payload.route.tag, 'Agent Plan')
+    assert.ok(mock.calls.some(url => new URL(url).searchParams.get('Action') === 'GetAFPUsage'), '应按 Agent Plan 查询')
+  } finally {
+    globalThis.fetch = originalFetch
+  }
+})
+
+test('configEditor 读取异常时安全回退到旧途径（不抛错、不影响请求成功）', async () => {
+  const mock = createFetchMock()
+  const originalFetch = globalThis.fetch
+  globalThis.fetch = mock.fetch
+  try {
+    const harness = createHarness({
+      env: { ARK_ACCESS_KEY_ID: 'AKLTaaaaaaaa1234', ARK_ACCESS_KEY_SECRET: 'sk-1' },
+      configEditor: { configuration: () => { throw new Error('profile unavailable') } },
+      officialAccessMode: 'paygo', // 旧 ctx.config 途径仍可用
+    })
+    const { resource } = await applyOnce(harness)
+    const { payload } = await getPayload(harness, resource, { refresh: true })
+    assert.equal(payload.ok, true)
+    assert.equal(payload.route.mode, 'paygo')
+    assert.equal(payload.route.tag, 'PayGo')
+    assert.deepEqual(payload.items, [])
   } finally {
     globalThis.fetch = originalFetch
   }

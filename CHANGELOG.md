@@ -1,9 +1,23 @@
 # Changelog
 
-## [Unreleased]
+﻿## [Unreleased]
 
+（暂无）
+
+## [1.3.1] - 2026-12-28
+
+### Compatibility（DSH 0.4.0-rc.1）
+- 实测探测本机已安装 DSH：桌面 app `@deepseek-ai/dsh-desktop@0.4.0-rc.1`、`@deepseek-ai/dsh@0.4.0-rc.1`（`Runtime.getVersion` 回显 `0.4.0-rc.1`），schemastery 3.21.0；原 `engines.dsh: >=0.3.0-rc.4 <0.4.0-0` 被宿主以 `incompatible-version` 拒绝激活，现放宽为 `>=0.3.0-rc.4 <0.5.0-0`（同时保留 0.3.0-rc.4 兼容）。
+- Client（`client.js`）：Cordis 关联服务键自 0.4.0 起由 `remote.credentials` 改为 `remote:credentials`（旧点号仅临时兼容）；`inject` 不再包含该关联子服务，保存 / 清除时经 `resolveCredentialService` 按 `ctx.remote.credentials` → `ctx.get('remote:credentials')` → `ctx.get('remote.credentials')` 惰性探测；两代都不可用时仍给出「凭据服务不可用」notice。
+- Host（`index.js`）：读取官方插件 `accessMode` / `llm-pi-ai` 的 `providers` 表改用 0.4+ 的 `configEditor.configuration()`（取 `entry.fiber.effectiveConfig` 并递归解包 volatile `.get()` 引用；无 fiber 时回退 `entry.options.config`），并保留旧 `ctx.config?.resolveConfigByPackage` 回退与异常安全降级。
+- 确认未变化（按安装包源码 / 类型 / 运行时探测）：`credentialRef` 与 `credentials.resolve(ref) → {value}?`、`launchEnvironmentOf(ctx).get(name) → {value, source}?`、schemastery `.default().volatile()`、`ctx.inject(['webServer'])` 与 `webServer.register({kind:'exact',path,resource})`、`window.__ModuleLoader__.load({id,factory})` 与共享模块表 `react` / `react-dom`、`ctx.slots.inject/register`、`conversation.composer.dock`、`useProjection('modelSelection'|'tokenUsage')` 与两投影字段、全部 `--dsw-*` / `--dsh-*` 变量引用、CSS Anchor Positioning、`z-index: 1100`（原生 stat-dialog / ApprovalPanel 同层）。官方 `dsh-volcengine-plugin` 0.8.6 仍为 `paygo / agent-plan / coding-plan` 三模式、provider `volcengine`（+旧别名 `volcengine-live`），未原生实现额度 / 余额查询。
+- 测试桩与 harness：`test/helpers/host-module-stub-loader.mjs` 对齐 0.4.0-rc.1 桩契约；`createHarness` 新增 `configEditor` 注入；`mountClient` 新增 `ctxMode: 'prop' | 'colon' | 'dot' | 'none'` 覆盖新旧关联服务键；`client-smoke` 的 inject 断言同步更新。
+- 测试 101 → 104 项。
+
+### Documentation & community（含 v1.3.0 之后未发版的维护改动）
 - 社区健康度：新增 `CODE_OF_CONDUCT.md`（Contributor Covenant v2.1 精简双语版，举报渠道为 GitHub Issues / Security Advisories）与 `.github/pull_request_template.md`（变更摘要、验证方式与四条红线自查清单）；二者均不进入 npm 发包（`files` 白名单不变）。
 - 发版自动化：`.github/workflows/release.yml` 的发布步骤改用内置 `node` 从 `CHANGELOG.md` 提取当前版本 `## [<version>]` 段落写入 `/tmp/release-notes.md`，以 `--notes-file` 传给 `gh release create`；未匹配到非空段落时回退 `--generate-notes`；已存在 Release 时覆盖上传资产并在提取成功时同步更新 notes。
+- README 中英同步：DSH 版本要求区间与实测适配说明更新为 0.4.0-rc.1。
 
 ## [1.3.0] - 2026-12-25
 

@@ -37,7 +37,7 @@ An **unofficial** lightweight DeepSeek Harness plugin: on Volcengine Ark models 
 
 ## Requirements
 
-- DeepSeek Harness: `engines.dsh >=0.3.0-rc.4 <0.4.0-0` (tested on 0.3.0-rc.4 only).
+- DeepSeek Harness: `engines.dsh >=0.3.0-rc.4 <0.5.0-0` (covers 0.3.x / 0.4.x including prereleases; adapted against the locally detected **0.4.0-rc.1** installation's runtime / types / sources while keeping 0.3.0-rc.4 compatibility).
 - A Volcengine Ark model route in the session:
   - the official `dsh-volcengine-plugin` (provider `volcengine`), tagged Agent Plan / Coding Plan / PayGo from its `accessMode`;
   - or an `llm-pi-ai` custom route whose `baseURL` points to `volces.com` / `bytepluses.com`: a path containing `/api/plan` → Agent Plan, `/api/coding` → Coding Plan, anything else → PayGo;
@@ -185,7 +185,7 @@ Edit values in the plugin manager. Defaults work for most users.
 
 ## Known limitations
 
-- Tested on DSH 0.3.0-rc.4 only; re-test this plugin after upgrading DSH.
+- Adapted against DSH 0.3.0-rc.4 and the locally detected 0.4.0-rc.1 host (`Runtime.getVersion`) from installed sources / runtime probing; DSH evolves quickly, so after upgrading run `node --test` and re-check this plugin.
 - Upstream API or official-plugin changes may break data retrieval. This is an unofficial project provided without warranty (see the MIT License).
 - Not included (pending upstream confirmation): free inference quota, Team seat quota, `~/.arkcli` login fallback, per-route independent AK/SK.
 

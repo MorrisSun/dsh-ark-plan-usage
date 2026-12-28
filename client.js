@@ -653,6 +653,25 @@ window.__ModuleLoader__.load({
       )
     }
 
+    /**
+     * 解析 remote.credentials 关联子服务——同时兼容两代 Cordis 关联服务键：
+     * DSH 0.4+（Cordis 改为 `remote:<ns>`）与 0.3.x（`remote.<ns>`）。该关联键不写进 inject，
+     * 避免任一代宿主把另一代的拼写当作未注册服务而拒绝激活；改为使用时按属性 → 新键 → 旧键依次探测。
+     */
+    function resolveCredentialService(ctx) {
+      try {
+        const direct = ctx?.remote?.credentials
+        if (direct) return direct
+      } catch { /* 继续尝试其它途径 */ }
+      for (const key of ['remote:credentials', 'remote.credentials']) {
+        try {
+          const service = typeof ctx?.get === 'function' ? ctx.get(key) : null
+          if (service) return service
+        } catch { /* 换下一个键 */ }
+      }
+      return null
+    }
+
     function ArkUsageEntry(ctx) {
       /** ownerProps 注入的会话投影读取器；缺省时安全降级。 */
       return function ArkPlanUsageEntry(props) {
@@ -768,7 +787,7 @@ window.__ModuleLoader__.load({
         const saveKeys = async () => {
           setBusy(true); setNotice(null)
           try {
-            const remote = ctx.remote?.credentials
+            const remote = resolveCredentialService(ctx)
             if (!remote?.set) throw new Error(L.credUnavailable)
             const refs = payload?.refs?.default ?? DEFAULT_REFS
             const id = accessKeyId.trim()
@@ -798,7 +817,7 @@ window.__ModuleLoader__.load({
         const clearKeys = async () => {
           setBusy(true); setNotice(null)
           try {
-            const remote = ctx.remote?.credentials
+            const remote = resolveCredentialService(ctx)
             if (!remote?.unset) throw new Error(L.credUnavailable)
             const refs = payload?.refs?.default ?? DEFAULT_REFS
             await remote.unset(refs.accessKeyId)
@@ -988,7 +1007,9 @@ window.__ModuleLoader__.load({
     }
 
     return {
-      inject: ['slots', 'remote', 'remote.credentials'],
+      // 关联子服务 remote.credentials 不放进 inject（0.3.x 点号键与 0.4+ 冒号键不可互通）；
+      // 保存 / 清除时经 resolveCredentialService 同时探测两代键名；都缺失时给出双语 notice。
+      inject: ['slots', 'remote'],
       apply(ctx) {
         ctx.slots.inject('conversation.composer.dock', () => ctx.slots.register(
           { name: 'conversation.composer.dock', id: 'ark-plan-usage', order: 10, label: '火山方舟助手' },

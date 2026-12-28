@@ -33,7 +33,7 @@ DeepSeek Harness **非官方**轻量插件：在火山方舟模型下，于输�
 
 ## 环境要求
 
-- DeepSeek Harness：`engines.dsh >=0.3.0-rc.4 <0.4.0-0`（仅在 0.3.0-rc.4 实测）。
+- DeepSeek Harness：`engines.dsh >=0.3.0-rc.4 <0.5.0-0`（涵盖 0.3.x / 0.4.x 及预发布；已对照本机探测到的 **0.4.0-rc.1** 安装包运行时 / 类型 / 源码完成适配，同时保留 0.3.0-rc.4 兼容）。
 - 会话使用火山方舟模型路由：
   - 官方 `dsh-volcengine-plugin`（provider `volcengine`），按其 `accessMode` 贴 Agent Plan / Coding Plan / PayGo 标签；
   - 或 `llm-pi-ai` 自定义路由：`baseURL` 指向 `volces.com` / `bytepluses.com`，其中路径含 `/api/plan` → Agent Plan、`/api/coding` → Coding Plan、其余 → PayGo；
@@ -182,7 +182,7 @@ dsh plugin --profile <profile> add ./dsh-ark-plan-usage-<版本>.tgz
 
 ## 已知限制 / Limitations
 
-- 仅在 DSH 0.3.0-rc.4 上实测；升级 DSH 后请回归本插件。
+- 已对照 DSH 0.3.0-rc.4 与本机 0.4.0-rc.1（`Runtime.getVersion` 实测宿主版本）的安装包源码 / 运行时探测完成适配；DSH 仍处于快速迭代期，升级后建议先运行 `node --test` 并回归本插件。
 - 上游 API 或火山方舟插件的变更可能导致数据不可用；本插件为非官方项目，不提供任何担保（见 MIT 许可）。
 - 不包含以下待上游确认的能力：免费推理额度、Team 席位额度、`~/.arkcli` 登录态回退、路由级独立 AK/SK。
 
