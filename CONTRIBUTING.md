@@ -19,7 +19,7 @@ Thanks for helping keep 火山方舟助手 small, safe, and useful. / 感谢参�
 node --test
 ```
 
-- Node ≥ 20（CI 使用 Node 24）。
+- Node ≥ 20（CI 覆盖 Node 20 / 22 / 24 矩阵）。
 - 测试全部使用 fixture / mock fetch，不需要真实 AK，也不联网。
 - 改 UI 文案时请同时更新 `client.js` 里的 `zh` 与 `en` 字典条目。
 

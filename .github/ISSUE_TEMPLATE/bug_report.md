@@ -12,7 +12,7 @@ assignees: ''
 
 **环境**
 
-- DSH 版本（设置 → 关于，如 `0.3.0-rc.4`）：
+- DSH 版本（设置 → 关于，如 `0.4.0-rc.1`）：
 - 插件版本（如 `1.x.x`）：
 - 模型路由类型：官方 `dsh-volcengine-plugin`（provider `volcengine`，accessMode = ？） / `llm-pi-ai` 自定义路由（provider ID 与 baseURL 脱敏后贴出） / 其他：
 
@@ -26,7 +26,7 @@ assignees: ''
 
 **实际行为**（可贴底栏 pill 文本与浮层截图，注意脱敏）
 
-**「测试连接」脱敏结果**（点 pill → 设置 → 测试连接；只保留 OK/401/403 与掩码账号）
+**「复制诊断 / Copy diagnostics」脱敏输出**（点 pill → 设置 → 复制诊断 / Copy diagnostics；已包含测试连接结果，直接粘贴整段脱敏输出即可）
 
 **其他**
 
