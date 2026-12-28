@@ -4,6 +4,18 @@
 
 （暂无）
 
+## [1.5.2] - 2026-12-28
+
+### Fixed
+- 英文界面 `Weekly` / `Monthly` 窗口标签：浮层进度条行 `.arku-bar-row` 的网格首列宽度由 `40px` 调整为 `52px`，保持 `5h` / `Weekly` / `Monthly`（以及中文 `5h` / `周` / `月`）三行进度条左侧严格垂直对齐，避免英文标签拥挤与裁剪；客户端渲染测试断言首列宽度不小于 `48px`。
+- README 中英顶部特性列表的「复制诊断 / Copy diagnostics」简述补齐 `showOtherPlans`、`notifyOnReset` 与 `dshVersion`，与正文说明及 `client.js` 的实际输出字段一致。
+- 更新 `docs/preview.png` 为高保真预览图：使用仓库真实 `client.js`、DSH 0.4.0-rc.1 的 React 运行时与原生 `--dsw-*` 主题变量渲染，涵盖底栏 pill、展开浮层（温和配速参考、费用中心链接、会话缓存命中行）与右下角重置提醒浮窗；`docs/` 不进入 `npm pack` 白名单。
+
+### Changed
+- CI 测试工作流改为 Node `20` / `22` / `24` 版本矩阵（`fail-fast: false`，`actions/setup-node` 读取 `matrix.node-version`），真实覆盖 `package.json` 中 `engines.node >=20.0.0` 的下限声明。
+- 客户端测试拆分：共享挂载环境、最小 React/DOM、`localStorage` / `Notification` 桩、可控时钟与载荷构造工具提取至 `test/helpers/client-harness.mjs`；原 47 项客户端用例按职责拆分为 `test/client-render.test.mjs`（23）、`test/client-interactions.test.mjs`（12）与 `test/client-reset-monitor.test.mjs`（12），原有用例与断言零删减，`node --test` 自动发现全部三个文件。
+- 测试 132 → 135 项：新增进度条首列宽度回归与 v1.5.2 发布同步校验（Node 20/22/24 矩阵、版本、CHANGELOG、README 顶部诊断字段、预览图与拆分文件），全套通过。
+
 ## [1.5.1] - 2026-12-28
 
 ### Fixed

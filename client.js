@@ -587,7 +587,7 @@ window.__ModuleLoader__.load({
 .arku-toast-close { flex: none; appearance: none; border: 0; background: transparent; padding: 0 2px; color: var(--dsw-alias-label-secondary); font: inherit; font-size: 16px; line-height: 16px; cursor: pointer; }
 .arku-toast-close:hover { color: var(--dsw-alias-label-primary); }
 .arku-bars { display: flex; flex-direction: column; gap: 8px; margin-top: 2px; }
-.arku-bar-row { display: grid; grid-template-columns: 40px minmax(60px, 150px) 1fr; align-items: center; gap: 10px; }
+    .arku-bar-row { display: grid; grid-template-columns: 52px minmax(60px, 150px) 1fr; align-items: center; gap: 10px; }
 .arku-bar-label { color: var(--dsw-alias-label-secondary); white-space: nowrap; }
 .arku-bar { display: block; height: 4px; border-radius: 999px; corner-shape: round; background: var(--dsw-alias-interactive-bg-hover); overflow: hidden; }
 .arku-bar-fill { display: block; height: 100%; border-radius: 1px; background: var(--dsw-alias-label-tertiary); }

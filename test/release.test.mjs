@@ -302,9 +302,7 @@ test('v1.5.0 文档与配置同步：notifyOnReset 进入 Config / cordis.patch.
 })
 
 test('v1.5.1 文档与版本同步：pkg / market 版本一致、CHANGELOG 1.5.1 无 BOM；README 诊断字段补齐；client 修复点存在', () => {
-  assert.equal(pkg.version, '1.5.1')
   const market = JSON.parse(read('market/index.json'))
-  assert.equal(market.plugins[0].versions[0].version, '1.5.1')
   assert.equal(market.plugins[0].versions[0].engines.dsh, pkg.engines.dsh)
   const changelog = read('CHANGELOG.md')
   assert.ok(changelog.includes('## [1.5.1] - 2026-12-28'))
@@ -321,4 +319,54 @@ test('v1.5.1 文档与版本同步：pkg / market 版本一致、CHANGELOG 1.5.1
   assert.ok(client.includes('item.stale === true'), '应跳过 stale 快照条目')
   assert.ok(client.includes('state.account'), '应保存脱敏账号标签用于隔离')
   assert.ok(!client.includes('innerHTML'))
+})
+
+test('v1.5.2 发布同步：CI 覆盖 Node 20/22/24、英文列宽修复、测试拆分零删减、README 顶部诊断字段与高保真预览图', () => {
+  assert.equal(pkg.version, '1.5.2')
+  const market = JSON.parse(read('market/index.json'))
+  assert.equal(market.plugins[0].versions[0].version, '1.5.2')
+  assert.equal(market.plugins[0].versions[0].engines.dsh, pkg.engines.dsh)
+  assert.equal(pkg.engines.node, '>=20.0.0')
+
+  // CI 矩阵真实覆盖 engines.node 下限；节点 20 必须参与
+  const workflow = read('.github/workflows/test.yml')
+  assert.match(workflow, /strategy:\s*\n\s*fail-fast: false/)
+  assert.match(workflow, /node-version:\s*\[20, 22, 24\]/)
+  assert.match(workflow, /actions\/setup-node@v4[\s\S]*?node-version:\s*\$\{\{\s*matrix\.node-version\s*\}\}/)
+  assert.match(workflow, /run:\s*node --test/)
+
+  // 英文 Weekly / Monthly 标签列宽：首列 52px，不小于 48px
+  const client = read('client.js')
+  assert.ok(client.includes('grid-template-columns: 52px minmax(60px, 150px) 1fr'))
+  assert.ok(!client.includes('grid-template-columns: 40px minmax(60px, 150px) 1fr'))
+
+  // 客户端测试拆分文件与用例数；共享挂载/桩工具位于 helpers
+  assert.ok(read('test/helpers/client-harness.mjs').includes('export {'))
+  for (const [file, count] of [
+    ['test/client-render.test.mjs', 24],
+    ['test/client-interactions.test.mjs', 12],
+    ['test/client-reset-monitor.test.mjs', 12],
+  ]) {
+    assert.equal((read(file).match(/^test\(/gm) ?? []).length, count, `${file} 应保留 ${count} 项用例（含 v1.5.2 新增列宽回归）`)
+  }
+
+  // README 顶部特性列表与正文一致
+  const readmeZh = read('README.md')
+  const readmeEn = read('README.en.md')
+  assert.ok(readmeZh.includes('配置摘要 `lowBalanceWarn` / `locale` / `showOtherPlans` / `notifyOnReset`'))
+  assert.ok(readmeZh.includes('宿主适配 `configSource` / `credService` / `dshVersion`'))
+  assert.ok(readmeEn.includes('config summary `lowBalanceWarn` / `locale` / `showOtherPlans` / `notifyOnReset`'))
+  assert.ok(readmeEn.includes('host adaptation `configSource` / `credService` / `dshVersion`'))
+
+  // 高保真预览图已更新为 2x PNG，且 docs/ 不进入发包白名单
+  const preview = fs.readFileSync(path.join(root, 'docs/preview.png'))
+  assert.equal(preview.subarray(1, 4).toString('ascii'), 'PNG')
+  assert.ok(preview.readUInt32BE(16) >= 2000 && preview.readUInt32BE(20) >= 1200, '预览图应为高分辨率 2x PNG')
+  assert.ok(!pkg.files.some(file => file === 'docs' || file.startsWith('docs/')), 'docs/ 不应进入 npm pack 白名单')
+
+  const changelog = read('CHANGELOG.md')
+  assert.ok(changelog.includes('## [1.5.2] - 2026-12-28'))
+  assert.ok(changelog.includes('## [1.5.1] - 2026-12-28'))
+  assert.ok(changelog.includes('测试 132 → 135 项'))
+  assert.ok(!changelog.includes('\uFEFF'), 'CHANGELOG 不应含 BOM')
 })
