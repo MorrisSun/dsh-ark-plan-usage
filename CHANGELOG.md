@@ -1,8 +1,27 @@
 # Changelog
 
-﻿## [Unreleased]
+## [Unreleased]
 
 （暂无）
+
+## [1.4.0] - 2026-12-28
+
+### Added
+- 场景化控制台直达链接（仅浮层内、火山引擎官方标准地址、不带账号或敏感参数、`target="_blank" rel="noopener noreferrer"`）：余额区次级行「去费用中心 / Billing console」→ `https://console.volcengine.com/finance/overview`；套餐窗口耗尽或出现配速预警时「查看方舟套餐 / Ark console」→ `https://console.volcengine.com/ark`；余额缺账单权限 / 凭证权限错误（401/403）与设置面板「所需 IAM 只读权限」折叠区「打开 IAM 控制台 / Open IAM」→ `https://console.volcengine.com/iam/usermanagement/user`。
+- 浮层内常态温和配速参考（仅 `PlanSection`、次级 `.arku-note`）：未触发 `exhaustsBeforeReset` 且未耗尽时，对 `pace.basis === 'window-delta'` 且 `ratePerHour > 0`、`etaMs > 0` 的窗口优先 5h、否则最紧窗口显示「5h 当前配速 ~12 AFP/h · 预计可用 6h20m」（Coding Plan `~15%/h`；英文 `5h pace ~12 AFP/h · ~6h20m left`）；L1 常驻条逻辑与文案不变；触发预警时不重复显示。
+- 双套餐备选余量按需查看：`showOtherPlans` 配置（默认 `false`，同步 `cordis.patch.yml` 并随 `config` 透传）。开启时 Host 在查询主套餐 / 余额的同时并发附查其它未查询套餐（agent-plan ↔ coding-plan；paygo → `cfg.products`），写入独立 `otherPlans` 字段（仅已订阅且有窗口数据、附带 `pace`，不混入 `items`）；使用独立缓存命名空间（`cacheVariant:'other'`）与单飞签名，不影响主路由缓存与 fallback 语义；关闭时不发额外请求、不返回该字段。Client 浮层主套餐下方以默认收起的 `<details class="arku-details-toggle">` 展示备选套餐摘要（最紧窗口余量）与各窗口 `barRow`；L1 只读 `payload.items`。
+- 会话缓存效率深化：`sessionUsageView` 保留 `uncachedInputTokens` / `cacheReadTokens` / `cacheWriteTokens` / `outputTokens` / `inputTokens` / `cacheHitPercent` / `lowCacheHit`；`inputTokens >= 50000` 且（`cacheReadTokens === 0` 或 `cacheHitPercent < 20`）时在会话行尾以 `.arku-warn` 追加「· 缓存命中偏低 / · low cache hit」；会话行原生 `title` 悬浮详单列出未缓存输入 / 缓存读取 / 缓存写入 / 输出 token 四桶完整数值（本地化千分位；中英），正常命中率不增加正文噪音。
+- 宿主诊断增强：`/api/ark-plan-usage` 响应附带只读 `host: { configSource: 'configEditor' | 'legacy' | 'none', dshVersion: string | null }`（`dshVersion` 只读 `DSH_INSTALL_DIR/package.json`，包名须为 `@deepseek-ai/dsh`）；客户端 `resolveCredentialService` 返回 `{ service, source }`（`'prop' | 'remote:credentials' | 'remote.credentials' | 'none'`），`buildDiagnosticsText` 新增 `host: configSource=…, credService=…` 行，绝不含敏感数据。
+
+### Fixed
+- `plainConfig` 增加 `WeakSet` 环检测（重复引用返回 undefined、不抛错），Date / RegExp 等非普通对象原样返回；`pluginConfigOf` 多匹配时优先未禁用（`disabled !== true`）且 fiber 运行中的条目，全部禁用则忽略，避免旧禁用配置干扰当前生效配置。
+- 手动刷新（`refreshWithDebounce`）仅在本次 `load(true)` 成功（未进入 catch 且 `payload?.ok !== false`）后写入防抖时间；失败时不再锁 15 秒，可立即重试；成功后仍受 15 秒防抖保护。
+- `CHANGELOG.md` 移除 `## [Unreleased]` 前的 UTF-8 BOM；修正 v1.3.1 测试数量记录为 105 项。
+
+### Changed
+- README 中英同步补充 `showOtherPlans` 配置项及控制台链接、温和配速参考、会话缓存低命中提示、备选套餐展示、宿主诊断说明。
+- `cordis.patch.yml` 与 `Config` 键一致性校验继续通过（新增 `showOtherPlans`）。
+- 测试 105 → 117 项。
 
 ## [1.3.1] - 2026-12-28
 
@@ -12,7 +31,7 @@
 - Host（`index.js`）：读取官方插件 `accessMode` / `llm-pi-ai` 的 `providers` 表改用 0.4+ 的 `configEditor.configuration()`（取 `entry.fiber.effectiveConfig` 并递归解包 volatile `.get()` 引用；无 fiber 时回退 `entry.options.config`），并保留旧 `ctx.config?.resolveConfigByPackage` 回退与异常安全降级。
 - 确认未变化（按安装包源码 / 类型 / 运行时探测）：`credentialRef` 与 `credentials.resolve(ref) → {value}?`、`launchEnvironmentOf(ctx).get(name) → {value, source}?`、schemastery `.default().volatile()`、`ctx.inject(['webServer'])` 与 `webServer.register({kind:'exact',path,resource})`、`window.__ModuleLoader__.load({id,factory})` 与共享模块表 `react` / `react-dom`、`ctx.slots.inject/register`、`conversation.composer.dock`、`useProjection('modelSelection'|'tokenUsage')` 与两投影字段、全部 `--dsw-*` / `--dsh-*` 变量引用、CSS Anchor Positioning、`z-index: 1100`（原生 stat-dialog / ApprovalPanel 同层）。官方 `dsh-volcengine-plugin` 0.8.6 仍为 `paygo / agent-plan / coding-plan` 三模式、provider `volcengine`（+旧别名 `volcengine-live`），未原生实现额度 / 余额查询。
 - 测试桩与 harness：`test/helpers/host-module-stub-loader.mjs` 对齐 0.4.0-rc.1 桩契约；`createHarness` 新增 `configEditor` 注入；`mountClient` 新增 `ctxMode: 'prop' | 'colon' | 'dot' | 'none'` 覆盖新旧关联服务键；`client-smoke` 的 inject 断言同步更新。
-- 测试 101 → 104 项。
+- 测试 101 → 105 项。
 
 ### Documentation & community（含 v1.3.0 之后未发版的维护改动）
 - 社区健康度：新增 `CODE_OF_CONDUCT.md`（Contributor Covenant v2.1 精简双语版，举报渠道为 GitHub Issues / Security Advisories）与 `.github/pull_request_template.md`（变更摘要、验证方式与四条红线自查清单）；二者均不进入 npm 发包（`files` 白名单不变）。

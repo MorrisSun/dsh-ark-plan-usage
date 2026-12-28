@@ -25,6 +25,9 @@ DeepSeek Harness **非官方**轻量插件：在火山方舟模型下，于输�
 
 - **底栏 pill**：`[Agent Plan] · 5h剩 78% 2h15m重置 · 余额 ¥64.20` —— 最紧窗口的余量、实时重置倒计时与账户可用余额；错误 / 未配置状态显示对应提示文案。
 - **浮层**：5 小时 / 周 / 月三窗口进度条、按 `resetAt` 实时递减的重置倒计时、配速预警、余额明细、脱敏的当前账号、刷新与设置。
+- **控制台直达链接**：浮层内按场景提供火山引擎官方控制台外链（只读、零权限、新窗口 `noopener noreferrer`，不带账号或敏感参数）——余额区「去费用中心」、套餐耗尽 / 配速预警时「查看方舟套餐」、缺权限（403）与设置 IAM 折叠区「打开 IAM 控制台」；L1 常驻条不出现链接。
+- **浮层配速参考与备选套餐**：未触发预警时以次级灰字显示常态温和配速参考（`5h 当前配速 ~12 AFP/h · 预计可用 6h20m`）；开启 `showOtherPlans` 时主套餐下方可折叠查看其它已订阅套餐余量。
+- **会话缓存效率信号**：中长上下文（输入 ≥ 50k tokens）且缓存命中偏低时，会话行尾轻提示「· 缓存命中偏低」，原生 `title` 悬停可看四桶明细。
 - **脱敏诊断一键复制**：设置面板「测试连接」旁的「复制诊断」生成可直接粘贴进 GitHub Bug Report 的精简文本（插件版本、界面语言、路由、掩码账号与来源、`lowBalanceWarn` / `locale`、测试连接结构化状态、当前错误码）；绝不含 AK/SK、原始错误 message 或日志。
 - **保存前防呆**：拦截 `ark-` 开头的方舟推理 API Key（它不能查询额度 / 余额），不写入凭据库并给出中英提示。
 - **仅火山方舟模型显示**：切到 DeepSeek 等其他模型自动隐藏（固定行为，无开关）。
@@ -115,11 +118,14 @@ dsh plugin --profile <profile> add ./dsh-ark-plan-usage-<版本>.tgz
   - 状态提示：未配置 AK/SK、鉴权失效、请求失败、暂无数据等状态会直接显示在 pill 上（保留路由标签）。
 - **浮层**（点击 pill）：三窗口进度条（AFP 套餐显示「剩 X / 总量」，Coding Plan 仅显示百分比，并以百分比归一化参与配速）、配速预警、日限额余量与重置倒计时（Agent Plan 返回 `daily` 时在三窗口下方以单行展示）、余额明细、当前账号（`AKLT…后4位`）、「刷新」（15 秒防抖，刷新中显示「刷新中…」）与「设置」。
   - 配速预警在 `pace.ratePerHour > 0` 时附带估算速率：AFP 窗口如 `5h按当前配速（~18 AFP/h）2h15m 后耗尽，早于重置`，Coding Plan 百分比窗口如 `5h按当前配速（~24%/h）2h15m 后耗尽，早于重置`（英文 `5h runs out in 2h15m (~18 AFP/h), before reset` / `(~24%/h)`）；速率 `< 10` 保留 1 位小数、`≥ 10` 取整，无速率时退回不带括号的原文案。
-- **会话级信息**（仅浮层内、余额区块之后）：当 DSH 宿主提供 `tokenUsage` 会话投影时，底部显示一行「本会话 · 缓存命中 X% · 输入 18.4k / 输出 2.1k」（按 `uncachedInputTokens + cacheReadTokens + cacheWriteTokens` 计算总输入，`cacheReadTokens / 总输入` 为命中率；无缓存读取或总输入为 0 时省略命中率）。宿主未提供该投影或会话暂无用量数据时整行**静默不显示**，绝不占用 L1 常驻条。
+  - 常态温和配速参考：未触发 `exhaustsBeforeReset` 且未耗尽时，对 `pace.basis === 'window-delta'` 且 `ratePerHour > 0`、`etaMs > 0` 的窗口，优先取 5h（否则最紧窗口）以 `.arku-note` 次级灰字显示「5h 当前配速 ~12 AFP/h · 预计可用 6h20m」（Coding Plan `~15%/h`；英文 `5h pace ~12 AFP/h · ~6h20m left`）；触发预警时不重复显示。L1 常驻条不显示。
+  - 控制台直达链接（仅浮层）：余额区次级行「去费用中心」→ `https://console.volcengine.com/finance/overview`；窗口已耗尽或配速预警时「查看方舟套餐」→ `https://console.volcengine.com/ark`；余额缺账单权限 / 凭证权限错误（401/403）与设置面板「所需 IAM 只读权限」折叠区「打开 IAM 控制台」→ `https://console.volcengine.com/iam/usermanagement/user`。均为官方标准地址、`target="_blank" rel="noopener noreferrer"`，不拼账号或敏感参数（英文标签 Billing console / Ark console / Open IAM）。
+  - 备选套餐余量（需 `showOtherPlans: true`）：浮层主套餐下方默认收起 `<details>`「其它已订阅套餐（Coding Plan · 5h剩 92%）」，展开复用进度条显示各窗口余量与重置倒计时；备选套餐单独在 Host 响应 `otherPlans` 字段，绝不进入 L1 常驻条、`tightestWindow` 或颜色语义。
+- **会话级信息**（仅浮层内、余额区块之后）：当 DSH 宿主提供 `tokenUsage` 会话投影时，底部显示一行「本会话 · 缓存命中 X% · 输入 18.4k / 输出 2.1k」（按 `uncachedInputTokens + cacheReadTokens + cacheWriteTokens` 计算总输入，`cacheReadTokens / 总输入` 为命中率；无缓存读取或总输入为 0 时省略命中率）。宿主未提供该投影或会话暂无用量数据时整行**静默不显示**，绝不占用 L1 常驻条。中长上下文（`inputTokens >= 50000`）且缓存命中偏低（`cacheReadTokens === 0` 或命中率 `< 20%`）时，行尾以 `.arku-warn` 追加「· 缓存命中偏低 / · low cache hit」；原生 `title` 悬停详单列出未缓存输入 / 缓存读取 / 缓存写入 / 输出 token 四桶数值（正常命中率不加正文噪音）。
 - 点击外部或按 **Esc** 关闭浮层；设置展开 / 收起时浮层自动重新定位。
 - **界面语言**：内置中文 / English 双语；按 `locale` 配置（`zh` / `en` / `auto`）→ `document.documentElement.lang` → `navigator.language` 的顺序解析，`zh` 开头用中文、其余英文；数字格式随语言切换（`zh-CN` / `en-US`）。
 - **保存前防呆**：`保存` 前若最终 AccessKey ID（输入框或粘贴拆出的 `accessKeyId`）以 `ark-` 开头（忽略大小写），或粘贴框里只有一个 `ark-…` 推理 Key，则直接阻止保存、不写入凭据库，并提示改用 IAM 子用户 AccessKey。
-- **复制诊断**（设置面板，`测试连接` 旁）：点击「复制诊断 / Copy diagnostics」把脱敏文本写入剪贴板并提示成功；剪贴板不可用或被拒绝时给出优雅失败提示（不抛异常）。诊断文本字段：`version`、`lang`、`route: provider/mode/tag`、`account: label/source`、`config: lowBalanceWarn/locale`、`test.ark` / `test.billing` 的 `code (status)`、`error` 错误码列表（`none` 表示无）。
+- **复制诊断**（设置面板，`测试连接` 旁）：点击「复制诊断 / Copy diagnostics」把脱敏文本写入剪贴板并提示成功；剪贴板不可用或被拒绝时给出优雅失败提示（不抛异常）。诊断文本字段：`version`、`lang`、`route: provider/mode/tag`、`account: label/source`、`config: lowBalanceWarn/locale`、`host: configSource=configEditor|legacy|none, credService=prop|remote:credentials|remote.credentials|none`（只读宿主适配诊断，不含敏感数据）、`test.ark` / `test.billing` 的 `code (status)`、`error` 错误码列表（`none` 表示无）。
 - 数据更新：成功结果缓存 60 秒；插件显示时每 5 分钟轮询、30 秒更新倒计时；页面不可见（后台）时暂停轮询与倒计时，切回前台立即更新倒计时并调用 `load(false)`（由 Host 按配置的 `cacheSeconds` 决定命中缓存或重新拉取）。倒计时归零（`resetAt` 跨过当前时间）后自动补刷一次并短暂显示「已刷新」。Plan 与余额并行请求、并发去重（同一签名含 `accountKey`、`route.mode`、`region`、`openApiHost` 的进行中请求复用）。PayGo 路由仅查询余额、跳过套餐查询。网络 / 上游失败保留上次成功快照并提示「更新失败，显示 MM-DD HH:mm 的快照」；401/403 等确定性错误直接显示，不用旧数据掩盖；未配置凭据时不会显示假 ¥0。
 
 ## 常见问题（Troubleshooting）
@@ -162,6 +168,7 @@ dsh plugin --profile <profile> add ./dsh-ark-plan-usage-<版本>.tgz
 | `region` / `openApiHost` | `cn-beijing` / `open.volcengineapi.com` | 火山引擎控制面区域与主机（`openApiHost` 只接受纯主机名；高级用户修改） |
 | `products` | `[agent-plan, coding-plan]` | 路由无法判定时按顺序查询的套餐 |
 | `includeBalance` | `true` | 是否查询账户余额 |
+| `showOtherPlans` | `false` | 为 `true` 时浮层内按需附查并折叠展示其它已订阅套餐余量（默认关闭，不发额外上游请求） |
 | `cacheSeconds` | `60` | 成功结果缓存秒数（10–3600） |
 | `requestTimeoutMs` | `15000` | 单次控制面请求超时毫秒（1000–60000） |
 | `lowBalanceWarn` | `20` | 可用余额低于该值时 pill 变黄（仅 `CNY` 或未返回 `currency` 时生效；`0` 关闭） |

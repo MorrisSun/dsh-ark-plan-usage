@@ -252,3 +252,26 @@ test('DSH 兼容性清单：engines.dsh 放宽至覆盖 0.4.0-rc.1（保留 0.3.
   assert.ok(changelog.includes('configEditor.configuration()'))
   assert.ok(changelog.includes('remote:credentials'))
 })
+
+test('v1.4.0 文档与配置同步：CHANGELOG 无 BOM、v1.3.1 测试数修正、含 1.4.0 段；showOtherPlans 进入 Config / cordis.patch.yml / 中英 README', () => {
+  const changelog = read('CHANGELOG.md')
+  assert.ok(!changelog.includes('\uFEFF'), 'CHANGELOG 不应含 UTF-8 BOM')
+  assert.ok(changelog.startsWith('# Changelog\n'))
+  assert.ok(changelog.includes('## [1.4.0] - 2026-12-28'))
+  assert.ok(changelog.includes('测试 101 → 105 项。'), 'v1.3.1 的测试数应修正为 105 项')
+  assert.ok(!changelog.includes('测试 101 → 104 项'))
+  assert.ok(changelog.includes('测试 105 → 117 项'))
+  assert.equal(pkg.version, '1.4.0')
+  const source = read('index.js')
+  assert.match(source, /showOtherPlans: z\.boolean\(\)\.default\(false\)\.volatile\(\)/)
+  assert.match(source, /otherPlans/)
+  const patch = read('cordis.patch.yml')
+  assert.match(patch, /^\s+showOtherPlans: false$/m)
+  for (const file of ['README.md', 'README.en.md']) {
+    const text = read(file)
+    assert.ok(text.includes('showOtherPlans'), `${file} 应记录 showOtherPlans 配置`)
+    assert.ok(text.includes('console.volcengine.com/finance/overview'), `${file} 应记录费用中心链接`)
+    assert.ok(text.includes('console.volcengine.com/ark'), `${file} 应记录方舟控制台链接`)
+    assert.ok(text.includes('console.volcengine.com/iam/usermanagement/user'), `${file} 应记录 IAM 控制台链接`)
+  }
+})

@@ -83,6 +83,7 @@ function createHarness({ officialAccessMode = null, piProviders = null, env = {}
     openApiHost: 'open.volcengineapi.com',
     products: ['agent-plan', 'coding-plan'],
     includeBalance: true,
+    showOtherPlans: false,
     cacheSeconds: 60,
     requestTimeoutMs: 15000,
     snapshotFile: path.join(dir, 'snapshots.json'),
@@ -614,6 +615,167 @@ test('configEditor 读取异常时安全回退到旧途径（不抛错、不影�
     assert.equal(payload.route.mode, 'paygo')
     assert.equal(payload.route.tag, 'PayGo')
     assert.deepEqual(payload.items, [])
+  } finally {
+    globalThis.fetch = originalFetch
+  }
+})
+
+test('configEditor 加固：禁用条目 / 无 fiber 旧条目被跳过；循环引用、Date、RegExp 不破坏有效配置解析', async () => {
+  const mock = createFetchMock()
+  const originalFetch = globalThis.fetch
+  globalThis.fetch = mock.fetch
+  try {
+    const effective = { accessMode: { get: () => 'coding-plan' }, planProfiles: {}, touchedAt: new Date('2026-01-01T00:00:00Z'), matcher: /ark/i }
+    effective.self = effective
+    effective.cycleList = [effective]
+    const rows = [
+      { entry: { options: { id: 'llm-volcengine-disabled', name: 'dsh-volcengine-plugin', disabled: true, config: {} }, fiber: { runtime: {}, effectiveConfig: { accessMode: 'paygo' } } } },
+      { entry: { options: { id: 'llm-volcengine-stale', name: 'dsh-volcengine-plugin', config: { accessMode: 'agent-plan' } } } },
+      { entry: { options: { id: 'llm-volcengine', name: 'dsh-volcengine-plugin', config: {} }, fiber: { runtime: {}, effectiveConfig: effective } } },
+    ]
+    const harness = createHarness({ env: { ARK_ACCESS_KEY_ID: 'AKLTaaaaaaaa1234', ARK_ACCESS_KEY_SECRET: 'sk-1' }, configEditor: { configuration: () => rows } })
+    const { resource } = await applyOnce(harness)
+    const { payload } = await getPayload(harness, resource)
+    assert.equal(payload.ok, true)
+    assert.equal(payload.route.mode, 'coding-plan', '应跳过禁用与无运行中 fiber 的旧条目，选中运行中的当前条目')
+    assert.equal(payload.route.tag, 'Coding Plan')
+    assert.equal(payload.host.configSource, 'configEditor')
+    assert.ok(mock.calls.some(url => new URL(url).searchParams.get('Action') === 'GetCodingPlanUsage'))
+  } finally {
+    globalThis.fetch = originalFetch
+  }
+})
+
+test('host 诊断字段：configSource = configEditor / legacy / none；dshVersion 从 DSH_INSTALL_DIR 只读获取或为 null', async () => {
+  const mock = createFetchMock()
+  const originalFetch = globalThis.fetch
+  globalThis.fetch = mock.fetch
+  const savedInstallDir = process.env.DSH_INSTALL_DIR
+  try {
+    const env = { ARK_ACCESS_KEY_ID: 'AKLTaaaaaaaa1234', ARK_ACCESS_KEY_SECRET: 'sk-1' }
+    const ceHarness = createHarness({ env, configEditor: { configuration: () => [{ entry: { options: { name: 'dsh-volcengine-plugin', config: { accessMode: 'agent-plan' } } } }] } })
+    const ce = await getPayload(ceHarness, (await applyOnce(ceHarness)).resource)
+    assert.equal(ce.payload.host.configSource, 'configEditor')
+    assert.ok(ce.payload.host.dshVersion === null || typeof ce.payload.host.dshVersion === 'string')
+    const legacyHarness = createHarness({ officialAccessMode: 'agent-plan', env })
+    const legacy = await getPayload(legacyHarness, (await applyOnce(legacyHarness)).resource)
+    assert.equal(legacy.payload.host.configSource, 'legacy')
+    const noneHarness = createHarness({ env })
+    const none = await getPayload(noneHarness, (await applyOnce(noneHarness)).resource)
+    assert.equal(none.payload.host.configSource, 'none')
+    // 可读的 DSH_INSTALL_DIR/package.json → dshVersion 返回版本字符串
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'arku-dshver-'))
+    try {
+      fs.writeFileSync(path.join(dir, 'package.json'), JSON.stringify({ name: '@deepseek-ai/dsh', version: '9.8.7-test' }))
+      process.env.DSH_INSTALL_DIR = dir
+      const verHarness = createHarness({ env })
+      const ver = await getPayload(verHarness, (await applyOnce(verHarness)).resource)
+      assert.equal(ver.payload.host.dshVersion, '9.8.7-test')
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true })
+    }
+    // 包名不符 / 无 package.json → null
+    const dir2 = fs.mkdtempSync(path.join(os.tmpdir(), 'arku-dshver-'))
+    try {
+      fs.writeFileSync(path.join(dir2, 'package.json'), JSON.stringify({ name: 'not-dsh', version: '1.0.0' }))
+      process.env.DSH_INSTALL_DIR = dir2
+      const wrongHarness = createHarness({ env })
+      const wrong = await getPayload(wrongHarness, (await applyOnce(wrongHarness)).resource)
+      assert.equal(wrong.payload.host.dshVersion, null)
+    } finally {
+      fs.rmSync(dir2, { recursive: true, force: true })
+    }
+  } finally {
+    if (savedInstallDir === undefined) delete process.env.DSH_INSTALL_DIR
+    else process.env.DSH_INSTALL_DIR = savedInstallDir
+    globalThis.fetch = originalFetch
+  }
+})
+
+test('showOtherPlans=false（默认）：不发额外上游请求、不返回 otherPlans；config 透传 showOtherPlans', async () => {
+  const mock = createFetchMock()
+  const originalFetch = globalThis.fetch
+  globalThis.fetch = mock.fetch
+  try {
+    const harness = createHarness({ officialAccessMode: 'agent-plan', env: { ARK_ACCESS_KEY_ID: 'AKLTaaaaaaaa1234', ARK_ACCESS_KEY_SECRET: 'sk-1' } })
+    const { resource } = await applyOnce(harness)
+    const { payload } = await getPayload(harness, resource, { refresh: true })
+    assert.equal(payload.config.showOtherPlans, false)
+    assert.equal('otherPlans' in payload, false)
+    assert.deepEqual(payload.items.map(item => item.product), ['agent-plan'])
+    assert.deepEqual(mock.calls.map(url => new URL(url).searchParams.get('Action')).sort(), ['GetAFPUsage', 'QueryBalanceAcct'])
+  } finally {
+    globalThis.fetch = originalFetch
+  }
+})
+
+test('showOtherPlans=true：agent-plan 并发附查 coding-plan，仅进 otherPlans（带 pace）不混入 items；单飞与缓存复用', async () => {
+  const mock = createFetchMock()
+  const originalFetch = globalThis.fetch
+  globalThis.fetch = mock.fetch
+  try {
+    const env = { ARK_ACCESS_KEY_ID: 'AKLTaaaaaaaa1234', ARK_ACCESS_KEY_SECRET: 'sk-1' }
+    const harness = createHarness({ officialAccessMode: 'agent-plan', env })
+    harness.config.showOtherPlans = true
+    const { resource } = await applyOnce(harness)
+    const [a, b] = await Promise.all([getPayload(harness, resource, { refresh: true }), getPayload(harness, resource, { refresh: true })])
+    assert.equal(a.payload.ok, true)
+    assert.equal(a.payload.config.showOtherPlans, true)
+    assert.deepEqual(a.payload.items.map(item => item.product), ['agent-plan'])
+    assert.ok(Array.isArray(a.payload.otherPlans))
+    assert.deepEqual(a.payload.otherPlans.map(item => item.product), ['coding-plan'])
+    assert.ok(a.payload.otherPlans[0].windows.length > 0)
+    assert.ok(a.payload.otherPlans[0].windows.every(window => window.pace && typeof window.pace === 'object'))
+    const otherShape = payload => payload.otherPlans.map(item => ({
+      product: item.product,
+      windows: item.windows.map(window => ({ label: window.label, percent: window.percent, remainingPercent: window.pace.remainingPercent })),
+    }))
+    assert.deepEqual(otherShape(a.payload), otherShape(b.payload), '并发两响应返回同一轮备选套餐（pace.resetInMs 按各自当前时间计算可差 1ms）')
+    assert.deepEqual(mock.calls.map(url => new URL(url).searchParams.get('Action')).sort(), ['GetAFPUsage', 'GetCodingPlanUsage', 'QueryBalanceAcct'], '并发两请求只一轮上游：主套餐 + 备选 + 余额')
+    await getPayload(harness, resource)
+    assert.equal(mock.calls.length, 3, '非 refresh 应命中主套餐 / 备选 / 余额各自缓存')
+    // coding-plan 主路由对称附查 agent-plan
+    const codingHarness = createHarness({ officialAccessMode: 'coding-plan', env })
+    codingHarness.config.showOtherPlans = true
+    const { resource: codingResource } = await applyOnce(codingHarness)
+    const coding = await getPayload(codingHarness, codingResource, { refresh: true })
+    assert.deepEqual(coding.payload.items.map(item => item.product), ['coding-plan'])
+    assert.deepEqual(coding.payload.otherPlans.map(item => item.product), ['agent-plan'])
+  } finally {
+    globalThis.fetch = originalFetch
+  }
+})
+
+test('showOtherPlans=true：paygo 路由附查 cfg.products；未订阅 / 无窗口的备选被过滤', async () => {
+  const mock = createFetchMock()
+  const originalFetch = globalThis.fetch
+  globalThis.fetch = mock.fetch
+  try {
+    const env = { ARK_ACCESS_KEY_ID: 'AKLTaaaaaaaa1234', ARK_ACCESS_KEY_SECRET: 'sk-1' }
+    const paygo = createHarness({ officialAccessMode: 'paygo', env })
+    paygo.config.showOtherPlans = true
+    const { resource } = await applyOnce(paygo)
+    const first = await getPayload(paygo, resource, { refresh: true })
+    assert.equal(first.payload.route.mode, 'paygo')
+    assert.deepEqual(first.payload.items, [])
+    assert.deepEqual(first.payload.otherPlans.map(item => item.product).sort(), ['agent-plan', 'coding-plan'])
+    assert.ok(first.payload.otherPlans.every(item => item.windows.every(window => window.pace && typeof window.pace === 'object')))
+    assert.deepEqual(mock.calls.map(url => new URL(url).searchParams.get('Action')).sort(), ['GetAFPUsage', 'GetCodingPlanUsage', 'QueryBalanceAcct'])
+    // 未订阅 coding（Reclaimed、无 QuotaUsage）→ 仅 agent-plan 留在 otherPlans
+    const actions = []
+    globalThis.fetch = async url => {
+      const action = new URL(String(url)).searchParams.get('Action')
+      actions.push(action)
+      if (action === 'GetCodingPlanUsage') return { ok: true, status: 200, text: async () => JSON.stringify({ Result: { Status: 'Reclaimed' } }) }
+      const result = action === 'GetAFPUsage' ? AFP_RESULT : BALANCE_RESULT
+      return { ok: true, status: 200, text: async () => okBody(result) }
+    }
+    const paygo2 = createHarness({ officialAccessMode: 'paygo', env })
+    paygo2.config.showOtherPlans = true
+    const { resource: r2 } = await applyOnce(paygo2)
+    const second = await getPayload(paygo2, r2, { refresh: true })
+    assert.deepEqual(second.payload.otherPlans.map(item => item.product), ['agent-plan'])
+    assert.ok(actions.includes('GetCodingPlanUsage'), '未订阅的备选仍应被查询一次后过滤')
   } finally {
     globalThis.fetch = originalFetch
   }

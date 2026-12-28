@@ -1,6 +1,7 @@
 /** 火山方舟助手 — Host half。纯 JS 实现火山引擎 OpenAPI V4 签名，数据链路独立请求、独立容错；Client pill 负责渲染。 */
 import crypto from 'node:crypto'
 import { readFileSync } from 'node:fs'
+import path from 'node:path'
 import { credentialRef } from '@deepseek-ai/dsh-credentials'
 import { launchEnvironmentOf } from '@deepseek-ai/dsh-launch-environment'
 import z from '@deepseek-ai/schemastery'
@@ -30,6 +31,7 @@ export const Config = z.object({
   openApiHost: z.string().default('open.volcengineapi.com').volatile(),
   products: z.array(z.string()).default(['agent-plan', 'coding-plan']).volatile(),
   includeBalance: z.boolean().default(true).volatile(),
+  showOtherPlans: z.boolean().default(false).volatile(), // 默认关闭：仅浮层内按需附查其它已订阅套餐
   cacheSeconds: z.number().min(10).max(3600).default(60),
   requestTimeoutMs: z.number().min(1000).max(60000).default(15000),
   lowBalanceWarn: z.number().min(0).default(20).volatile(),
@@ -133,8 +135,9 @@ export async function apply(ctx, config) {
    * Plan 链路加载（含缓存与单飞并发去重）：同一 `accountKey|mode` 的进行中请求会被复用，
    * refresh=true 也加入同参数刷新，避免多标签页/快速切会话时的缓存击穿与快照读写竞态。
    */
-  const fetchPlanState = (cfg, cred, route, accountKey, accountSig, refresh) => {
-    const cacheKey = `${accountKey}|${route.mode ?? 'any'}`
+  const fetchPlanState = (cfg, cred, route, accountKey, accountSig, refresh, options = {}) => {
+    // cacheVariant 让「备选套餐附查」使用独立缓存命名空间，不覆盖 / 复用主路由缓存（后者带 fallback 语义）
+    const cacheKey = `${accountKey}|${route.mode ?? 'any'}${options.cacheVariant ? `|${options.cacheVariant}` : ''}`
     const cached = planCache.get(cacheKey)
     if (!refresh && cached && cached.signature === accountSig && Date.now() - cached.at < Math.max(10, cfg.cacheSeconds) * 1000) {
       return Promise.resolve(cached.payload)
@@ -143,7 +146,7 @@ export async function apply(ctx, config) {
     const existing = inFlightPlan.get(accountSig)
     if (existing) return existing
     const promise = (async () => {
-      let items = await buildPlanItems(cfg, cred, route)
+      let items = await buildPlanItems(cfg, cred, route, options)
       const fetchedAt = new Date().toISOString()
       const allFresh = items.every(item => !item.error) // 回填 stale 之前判定：本次上游无错误才算成功
       items = withStaleItems(items, lastGood.get(accountKey)?.plan)
@@ -202,39 +205,94 @@ export async function apply(ctx, config) {
     openApiHost: read(config.openApiHost),
     products: (read(config.products) ?? []).filter(x => typeof x === 'string' && x),
     includeBalance: read(config.includeBalance) !== false,
+    showOtherPlans: read(config.showOtherPlans) === true,
     cacheSeconds: read(config.cacheSeconds) ?? 60,
     requestTimeoutMs: read(config.requestTimeoutMs) ?? 15000,
     lowBalanceWarn: read(config.lowBalanceWarn) ?? 20,
     locale: ['zh', 'en'].includes(read(config.locale)) ? read(config.locale) : 'auto',
   })
 
-  /** 递归解包 volatile 配置（SyncedConfigRef 带 .get()）；数组 / 普通对象逐层展开。 */
-  const plainConfig = value => {
-    if (value && typeof value.get === 'function') return plainConfig(value.get())
-    if (Array.isArray(value)) return value.map(plainConfig)
-    if (value && typeof value === 'object') return Object.fromEntries(Object.entries(value).map(([key, child]) => [key, plainConfig(child)]))
-    return value
+  /** 普通对象（字面量 / null 原型）判定：Date / RegExp / Map 等非普通对象原样返回，不递归。 */
+  const isPlainObject = value => {
+    if (!value || typeof value !== 'object') return false
+    const proto = Object.getPrototypeOf(value)
+    return proto === Object.prototype || proto === null
   }
 
   /**
-   * 只读获取其它已安装插件的有效配置（读不到返回 null，绝不抛错）。
+   * 递归解包 volatile 配置（SyncedConfigRef 带 .get()）；数组 / 普通对象逐层展开。
+   * WeakSet 环检测：重复引用返回 undefined（不抛错）；非普通对象（Date / RegExp 等）直接返回原值。
+   */
+  const plainConfig = value => {
+    const seen = new WeakSet()
+    const walk = item => {
+      if (item && typeof item.get === 'function') {
+        if (seen.has(item)) return undefined
+        seen.add(item)
+        return walk(item.get())
+      }
+      if (!item || typeof item !== 'object') return item
+      if (Array.isArray(item)) {
+        if (seen.has(item)) return undefined
+        seen.add(item)
+        return item.map(walk)
+      }
+      if (!isPlainObject(item)) return item
+      if (seen.has(item)) return undefined
+      seen.add(item)
+      return Object.fromEntries(Object.entries(item).map(([key, child]) => [key, walk(child)]))
+    }
+    return walk(value)
+  }
+
+  /** 只读探测 DSH 宿主版本（DSH_INSTALL_DIR 指向 @deepseek-ai/dsh 包）；读不到或包名不符返回 null（每个实例只读一次）。 */
+  let dshVersionResolved = false
+  let dshVersionValue = null
+  const dshVersion = () => {
+    if (dshVersionResolved) return dshVersionValue
+    dshVersionResolved = true
+    try {
+      const dir = process.env.DSH_INSTALL_DIR
+      if (typeof dir === 'string' && dir.trim()) {
+        const manifest = JSON.parse(readFileSync(path.join(dir.trim(), 'package.json'), 'utf8'))
+        if (manifest?.name === '@deepseek-ai/dsh' && typeof manifest.version === 'string' && manifest.version) dshVersionValue = manifest.version
+      }
+    } catch { /* 读不到为 null */ }
+    return dshVersionValue
+  }
+
+  /** 汇总一次响应内各次配置读取的来源：configEditor 优先，其次 legacy，都没有为 none。 */
+  const summarizeConfigSource = lookups => lookups.includes('configEditor') ? 'configEditor' : lookups.includes('legacy') ? 'legacy' : 'none'
+  const hostView = lookups => ({ configSource: summarizeConfigSource(lookups), dshVersion: dshVersion() })
+
+  /**
+   * 只读获取其它已安装插件的有效配置（读不到返回 null，绝不抛错），并把来源记入 lookups。
    * - DSH 0.4+：`ctx.get('configEditor').configuration()` 返回 `{ entry, inherited, override }`；
    *   `entry.options.name` 为模块包名，`entry.fiber.effectiveConfig` 为补全默认值后的生效配置（volatile 字段是带 .get() 的引用）。
+   *   多个匹配时优先选未禁用（disabled !== true）且 fiber 仍在运行的条目；全部禁用则忽略，改走旧途径。
    * - 旧版 DSH / 测试桩：保留 `ctx.config?.resolveConfigByPackage(name)` 读取途径。
    */
-  const pluginConfigOf = names => {
+  const pluginConfigOf = (names, lookups = []) => {
     const list = Array.isArray(names) ? names : [names]
     try {
       const editor = typeof ctx.get === 'function' ? ctx.get('configEditor') : null
       const rows = typeof editor?.configuration === 'function' ? editor.configuration() : null
       if (Array.isArray(rows)) {
-        for (const row of rows) {
-          const name = row?.entry?.options?.name
-          if (!list.includes(name)) continue
+        const matches = rows.filter(row => list.includes(row?.entry?.options?.name))
+        const enabled = matches.filter(row => row?.entry?.options?.disabled !== true)
+        const hasRunningFiber = row => {
+          const fiber = row?.entry?.fiber
+          return Boolean(fiber) && fiber.runtime !== null // cordis Fiber 运行中；undefined runtime 视为测试桩 fiber
+        }
+        const chosen = enabled.find(hasRunningFiber) ?? enabled[0]
+        if (chosen) {
           let effective
-          try { effective = row.entry.fiber?.effectiveConfig } catch { effective = undefined }
-          const raw = effective !== undefined && effective !== null ? plainConfig(effective) : plainConfig(row.entry.options.config ?? {})
-          if (raw && typeof raw === 'object') return raw
+          try { effective = chosen.entry.fiber?.effectiveConfig } catch { effective = undefined }
+          const raw = effective !== undefined && effective !== null ? plainConfig(effective) : plainConfig(chosen.entry.options.config ?? {})
+          if (raw && typeof raw === 'object') {
+            lookups.push('configEditor')
+            return raw
+          }
         }
       }
     } catch { /* 继续尝试旧途径 */ }
@@ -242,22 +300,26 @@ export async function apply(ctx, config) {
       try {
         const synced = ctx.config?.resolveConfigByPackage?.(name)
         const value = typeof synced?.get === 'function' ? synced.get() : synced
-        if (value && typeof value === 'object') return value
+        if (value && typeof value === 'object') {
+          lookups.push('legacy')
+          return value
+        }
       } catch { /* 换下一个名字 */ }
     }
+    lookups.push('none')
     return null
   }
 
   /** 官方插件的接入模式（paygo / agent-plan / coding-plan），读不到时为 null。 */
-  const officialMode = () => {
-    const value = pluginConfigOf('dsh-volcengine-plugin')
+  const officialMode = (lookups = []) => {
+    const value = pluginConfigOf('dsh-volcengine-plugin', lookups)
     const mode = value?.accessMode
     return mode === 'agent-plan' || mode === 'coding-plan' || mode === 'paygo' ? mode : null
   }
 
   /** llm-pi-ai 的 providers 表（arkcli-* / 旧版 ark-*-cn / 自定义路由）。 */
-  const piProviders = () => {
-    const value = pluginConfigOf(['@deepseek-ai/dsh-llm-pi-ai', 'llm-pi-ai'])
+  const piProviders = (lookups = []) => {
+    const value = pluginConfigOf(['@deepseek-ai/dsh-llm-pi-ai', 'llm-pi-ai'], lookups)
     return value?.providers && typeof value.providers === 'object' ? value.providers : null
   }
 
@@ -305,7 +367,7 @@ export async function apply(ctx, config) {
   }
 
   /** Plan 链路：按路由模式选套餐；Coding 未订阅自动回落 Agent Plan；均未订阅返回空。 */
-  const buildPlanItems = async (cfg, cred, route) => {
+  const buildPlanItems = async (cfg, cred, route, options = {}) => {
     if (route.mode === 'paygo') return [] // 纯按量路由：跳过套餐查询，只看余额
     const products = [...new Set(route.mode === 'agent-plan' ? ['agent-plan']
       : route.mode === 'coding-plan' ? ['coding-plan']
@@ -323,7 +385,7 @@ export async function apply(ctx, config) {
     const items = [...results]
     // Coding 未订阅 → 回落 Agent Plan（个人版）。
     const coding = results.find(entry => entry.product === 'coding-plan')
-    if (coding && !coding.error && coding.subscribed === false && !products.includes('agent-plan')) {
+    if (coding && !coding.error && coding.subscribed === false && !products.includes('agent-plan') && options.allowFallback !== false) {
       try {
         const fallback = await planCall(cfg, 'agent-plan', cred)
         if (fallback.subscribed) items.push({ product: 'agent-plan', label: PRODUCT_LABELS['agent-plan'], fallbackFor: 'coding-plan', ...fallback })
@@ -334,12 +396,38 @@ export async function apply(ctx, config) {
     return items
   }
 
+  /** showOtherPlans：当前路由之外、尚未查询的其它套餐（agent-plan ↔ coding-plan；paygo → cfg.products）。 */
+  const otherProductsFor = (cfg, route) => {
+    const known = ['agent-plan', 'coding-plan']
+    if (route.mode === 'agent-plan') return ['coding-plan']
+    if (route.mode === 'coding-plan') return ['agent-plan']
+    if (route.mode === 'paygo') return [...new Set(cfg.products.filter(product => known.includes(product)))]
+    return []
+  }
+
+  /**
+   * 附查其它已订阅套餐：与主套餐并行，使用独立缓存命名空间（cacheVariant:'other'）与单飞签名，
+   * 且不触发「Coding 未订阅回落 Agent Plan」的额外查询；仅返回已订阅且有窗口数据、尚未附加 pace 的条目。
+   * 单个备选套餐失败 / 未订阅会被静默过滤，绝不影响主套餐与余额。
+   */
+  const fetchOtherPlans = async (cfg, cred, route, accountKey, refresh) => {
+    const products = otherProductsFor(cfg, route)
+    if (!products.length) return []
+    const states = await Promise.all(products.map(product => {
+      const sig = [accountKey, cfg.region, cfg.openApiHost, product, 'other'].join('|')
+      return fetchPlanState(cfg, cred, { ...route, mode: product }, accountKey, sig, refresh, { allowFallback: false, cacheVariant: 'other' }).catch(() => null)
+    }))
+    return states.flatMap(state => state?.items ?? [])
+      .filter(item => item && !item.error && item.subscribed !== false && Array.isArray(item.windows) && item.windows.length > 0)
+  }
+
   const buildPayload = async ({ refresh = false, provider = '' } = {}) => {
+    const configLookups = []
     const cfg = readConfig()
-    const route = classifyProvider(provider, { mode: officialMode(), piProviders: piProviders() })
+    const route = classifyProvider(provider, { mode: officialMode(configLookups), piProviders: piProviders(configLookups) })
     if (!route.volcengine) {
       // 非火山路由：不读凭据、不发任何上游请求（前端对非火山路由也不渲染）。
-      return { ok: true, route: { provider, ...route }, items: [], version: PLUGIN_VERSION }
+      return { ok: true, route: { provider, ...route }, items: [], version: PLUGIN_VERSION, host: hostView(configLookups) }
     }
     const cred = await resolveCredentials(cfg)
     const refs = { default: { accessKeyId: cfg.accessKeyIdEnv, accessKeySecret: cfg.accessKeySecretEnv } }
@@ -348,9 +436,10 @@ export async function apply(ctx, config) {
         ok: false,
         code: 'MISSING_CREDENTIALS',
         version: PLUGIN_VERSION,
+        host: hostView(configLookups),
         route: { provider, ...route },
         refs,
-        config: { lowBalanceWarn: cfg.lowBalanceWarn, locale: cfg.locale },
+        config: { lowBalanceWarn: cfg.lowBalanceWarn, locale: cfg.locale, showOtherPlans: cfg.showOtherPlans },
       message: '未配置 AK/SK。可在设置中填写，或配置环境变量（ARK_ACCESS_KEY_ID / ARK_ACCESS_KEY_SECRET 等）。',
       }
     }
@@ -362,11 +451,13 @@ export async function apply(ctx, config) {
     // --- Plan 与 Balance 并行加载（各自带缓存、单飞并发去重与独立容错） ---
     const planPromise = fetchPlanState(cfg, cred, route, accountKey, accountSig, refresh)
     const balancePromise = cfg.includeBalance ? fetchBalance(cfg, cred, accountKey, balanceSig, refresh) : Promise.resolve(undefined)
-    const [planState, balance] = await Promise.all([planPromise, balancePromise])
+    // showOtherPlans=true 时与主套餐 / 余额并行附查其它已订阅套餐（默认关闭：不发任何额外请求）
+    const otherPlanPromise = cfg.showOtherPlans ? fetchOtherPlans(cfg, cred, route, accountKey, refresh) : Promise.resolve([])
+    const [planState, balance, otherRaw] = await Promise.all([planPromise, balancePromise, otherPlanPromise])
 
     // --- 配速：给每个窗口附上 pace 视图（纯本地计算；快照惰性加载） ---
     ensureSnapshots()
-    const items = (planState?.items ?? []).map(item => {
+    const withPace = planItems => (planItems ?? []).map(item => {
       if (item.error || !Array.isArray(item.windows)) return item
       const windows = item.windows.map(window => {
         const history = snapshotStore.samples?.[`${accountKey}:${item.product}:${window.label}`] ?? []
@@ -374,6 +465,8 @@ export async function apply(ctx, config) {
       })
       return { ...item, windows }
     })
+    const items = withPace(planState?.items)
+    const otherPlans = cfg.showOtherPlans ? withPace(otherRaw) : undefined
 
     // 顶层 fetchedAt：PayGo（无套餐查询）优先取余额时间；其它路由取 Plan / Balance 两者中较新的时间。
     const planFetchedAt = planState?.fetchedAt
@@ -391,12 +484,14 @@ export async function apply(ctx, config) {
       ok: true,
       fetchedAt,
       version: PLUGIN_VERSION,
+      host: hostView(configLookups),
       route: { provider, ...route },
       account,
       refs,
-      config: { lowBalanceWarn: cfg.lowBalanceWarn, locale: cfg.locale },
+      config: { lowBalanceWarn: cfg.lowBalanceWarn, locale: cfg.locale, showOtherPlans: cfg.showOtherPlans },
       balance: balance ?? undefined,
       items,
+      ...(cfg.showOtherPlans ? { otherPlans } : {}),
     }
   }
 
@@ -426,7 +521,7 @@ export async function apply(ctx, config) {
       kind: 'exact',
       path: '/api/ark-plan-usage',
       resource: async request => {
-        if (request?.method && request.method !== 'GET') return json({ ok: false, code: 'METHOD_NOT_ALLOWED', message: '仅支持 GET', version: PLUGIN_VERSION }, 405)
+        if (request?.method && request.method !== 'GET') return json({ ok: false, code: 'METHOD_NOT_ALLOWED', message: '仅支持 GET', version: PLUGIN_VERSION, host: { configSource: 'none', dshVersion: dshVersion() } }, 405)
         let url
         try { url = new URL(request.url) } catch { url = null }
         const refresh = url?.searchParams?.get('refresh') === '1'
@@ -434,12 +529,15 @@ export async function apply(ctx, config) {
         let payload
         try { payload = await buildPayload({ refresh, provider }) }
         catch (error) {
+          const lookups = []
+          const routeInfo = { provider, ...classifyProvider(provider, { mode: officialMode(lookups), piProviders: piProviders(lookups) }) }
           payload = {
             ok: false,
             code: 'INTERNAL',
             version: PLUGIN_VERSION,
+            host: hostView(lookups),
             message: error?.message ?? String(error),
-            route: { provider, ...classifyProvider(provider, { mode: officialMode(), piProviders: piProviders() }) },
+            route: routeInfo,
           }
         }
         return json(payload)

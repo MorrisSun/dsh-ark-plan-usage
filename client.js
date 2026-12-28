@@ -34,6 +34,8 @@ window.__ModuleLoader__.load({
         paceWarning: (label, dur) => `${label}按当前配速 ${dur} 后耗尽，早于重置`,
         paceWarningRateAfp: (label, dur, rate) => `${label}按当前配速（~${rate} AFP/h）${dur} 后耗尽，早于重置`,
         paceWarningRatePct: (label, dur, rate) => `${label}按当前配速（~${rate}%/h）${dur} 后耗尽，早于重置`,
+        paceRefAfp: (label, rate, dur) => `${label} 当前配速 ~${rate} AFP/h · 预计可用 ${dur}`,
+        paceRefPct: (label, rate, dur) => `${label} 当前配速 ~${rate}%/h · 预计可用 ${dur}`,
         afpLeft: (left, total) => `剩 ${left} / ${total} AFP`,
         usedLeft: (used, remaining) => `已用 ${used}${remaining != null ? ` · 剩 ${remaining}` : ''}`,
         resetSub: (dur, time) => `${dur} 后重置${time ? ` · ${time}` : ''}`,
@@ -46,6 +48,13 @@ window.__ModuleLoader__.load({
         cacheHit: pct => `缓存命中 ${pct}%`,
         inputTokens: value => `输入 ${value}`,
         outputTokens: value => `输出 ${value}`,
+        cacheHitLow: '缓存命中偏低',
+        sessionDetail: (uncached, read, write, output) => `未缓存输入: ${uncached} · 缓存读取: ${read} · 缓存写入: ${write} · 输出 token: ${output}`,
+        otherPlansSummary: plans => `其它已订阅套餐（${plans}）`,
+        otherPlansSep: '；',
+        billingConsole: '去费用中心',
+        arkConsole: '查看方舟套餐',
+        iamConsole: '打开 IAM 控制台',
         settingsNote: '优先使用此处保存的密钥；未配置时读取环境变量（ARK_ACCESS_KEY_ID / ARK_ACCESS_KEY_SECRET）。勿填推理 API Key（ark- 开头）。',
         pasteLabel: '粘贴 AK/SK',
         pastePlaceholder: 'AK:SK 或分两行粘贴',
@@ -109,6 +118,8 @@ window.__ModuleLoader__.load({
         paceWarning: (label, dur) => `${label} runs out in ${dur} at current pace, before reset`,
         paceWarningRateAfp: (label, dur, rate) => `${label} runs out in ${dur} (~${rate} AFP/h), before reset`,
         paceWarningRatePct: (label, dur, rate) => `${label} runs out in ${dur} (~${rate}%/h), before reset`,
+        paceRefAfp: (label, rate, dur) => `${label} pace ~${rate} AFP/h · ~${dur} left`,
+        paceRefPct: (label, rate, dur) => `${label} pace ~${rate}%/h · ~${dur} left`,
         afpLeft: (left, total) => `${left} / ${total} AFP left`,
         usedLeft: (used, remaining) => `Used ${used}${remaining != null ? ` · ${remaining} left` : ''}`,
         resetSub: (dur, time) => `${dur} reset${time ? ` · ${time}` : ''}`,
@@ -121,6 +132,13 @@ window.__ModuleLoader__.load({
         cacheHit: pct => `Cache hit ${pct}%`,
         inputTokens: value => `In ${value}`,
         outputTokens: value => `Out ${value}`,
+        cacheHitLow: 'low cache hit',
+        sessionDetail: (uncached, read, write, output) => `Uncached input: ${uncached} · Cache read: ${read} · Cache write: ${write} · Output tokens: ${output}`,
+        otherPlansSummary: plans => `Other subscribed plans (${plans})`,
+        otherPlansSep: '; ',
+        billingConsole: 'Billing console',
+        arkConsole: 'Ark console',
+        iamConsole: 'Open IAM',
         settingsNote: 'Stored keys are tried first; otherwise environment variables (ARK_ACCESS_KEY_ID / ARK_ACCESS_KEY_SECRET). Do not use an inference API key (starts with ark-).',
         pasteLabel: 'Paste AK/SK',
         pastePlaceholder: 'Paste AK:SK or two lines',
@@ -182,6 +200,12 @@ window.__ModuleLoader__.load({
     const WINDOW_ORDER = { '5h': 0, weekly: 1, monthly: 2 }
     const DEFAULT_REFS = { accessKeyId: 'ARK_ACCESS_KEY_ID', accessKeySecret: 'ARK_ACCESS_KEY_SECRET' }
     const CURRENCY_SYMBOLS = { CNY: '¥', USD: '$', EUR: '€', GBP: '£', JPY: 'JP¥', KRW: '₩', HKD: 'HK$', TWD: 'NT$', SGD: 'S$', CAD: 'C$', AUD: 'A$' }
+    /** 火山引擎官方控制台标准地址（只读外链，不拼任何账号或敏感参数）。 */
+    const CONSOLE_URLS = {
+      billing: 'https://console.volcengine.com/finance/overview',
+      ark: 'https://console.volcengine.com/ark',
+      iam: 'https://console.volcengine.com/iam/usermanagement/user',
+    }
 
     /** 与宿主 credentials.js 的 parsePastedCredentials 同规则：AK:SK（首个冒号）、空格/逗号/分号/制表/换行分隔。 */
     const parsePairText = text => {
@@ -335,7 +359,12 @@ window.__ModuleLoader__.load({
       if (inputTokens <= 0 && output <= 0) return null
       // 命中率分母是 prompt 侧三个互斥桶之和；无缓存读取或总输入为 0 时不显示误导性的 0%
       const cacheHitPercent = cacheRead > 0 && inputTokens > 0 ? Math.round((cacheRead / inputTokens) * 1000) / 10 : null
-      return { inputTokens, outputTokens: output, cacheReadTokens: cacheRead, cacheHitPercent }
+      // 中长上下文（输入 ≥ 50k tokens）且缓存命中偏低：无缓存读取或命中率 < 20%
+      const lowCacheHit = inputTokens >= 50000 && (cacheRead === 0 || (cacheHitPercent !== null && cacheHitPercent < 20))
+      return {
+        uncachedInputTokens: uncached, cacheReadTokens: cacheRead, cacheWriteTokens: cacheWrite, outputTokens: output,
+        inputTokens, cacheHitPercent, lowCacheHit,
+      }
     }
 
     /** 会话用量视图 → 紧凑单行文案（如「本会话 · 缓存命中 72% · 输入 18.4k / 输出 2.1k」）；无数据返回 null。 */
@@ -348,14 +377,26 @@ window.__ModuleLoader__.load({
       if (view.inputTokens > 0) tokens.push(L.inputTokens(fmtTokens(view.inputTokens)))
       if (view.outputTokens > 0) tokens.push(L.outputTokens(fmtTokens(view.outputTokens)))
       if (tokens.length) parts.push(tokens.join(' / '))
-      return parts.length ? `${L.sessionPrefix}${parts.join(' · ')}` : null
+      if (!parts.length) return null
+      return `${L.sessionPrefix}${parts.join(' · ')}${view.lowCacheHit ? ` · ${L.cacheHitLow}` : ''}`
+    }
+
+    /** 会话行原生 title 悬浮详单：完整四桶 token 数（本地化千分位），不进入正文。 */
+    function sessionUsageTitle(view, L) {
+      if (!view) return undefined
+      return L.sessionDetail(
+        fmtNumber(view.uncachedInputTokens, L),
+        fmtNumber(view.cacheReadTokens, L),
+        fmtNumber(view.cacheWriteTokens, L),
+        fmtNumber(view.outputTokens, L),
+      )
     }
 
     /**
      * 生成可直接粘贴进 GitHub Bug Report 的脱敏诊断文本（纯函数，白名单字段）。
      * 只读 payload / state / testResult / lang 的脱敏字段：绝不含 AK/SK、密钥片段、原始错误 message 或日志。
      */
-    function buildDiagnosticsText({ payload, state, testResult, lang }) {
+    function buildDiagnosticsText({ payload, state, testResult, lang, credService = 'none' }) {
       const route = payload?.route ?? {}
       const account = payload?.account ?? {}
       const config = payload?.config ?? {}
@@ -376,6 +417,7 @@ window.__ModuleLoader__.load({
         `route: provider=${dash(route.provider)}, mode=${dash(route.mode)}, tag=${dash(route.tag)}`,
         `account: label=${dash(account.label)}, source=${dash(account.source)}`,
         `config: lowBalanceWarn=${dash(config.lowBalanceWarn)}, locale=${dash(config.locale)}`,
+        `host: configSource=${payload?.host?.configSource ?? 'none'}, credService=${credService}`,
         `test.ark: ${outcome(testResult?.ark)}`,
         `test.billing: ${outcome(testResult?.billing)}`,
         `error: ${errorCodes.length ? errorCodes.join(', ') : 'none'}`,
@@ -462,6 +504,10 @@ window.__ModuleLoader__.load({
         h('path', { d: 'M5.6 6.6h4.8M5.6 9.4h4.8M8 4.9v1.7M8 9.4v1.7', stroke: 'currentColor', strokeWidth: 1.3, strokeLinecap: 'round' }),
       )
     }
+    /** 浮层内极简外链文字按钮：新窗口打开官方控制台；绝不出现在 L1 常驻条。 */
+    function consoleLink(kind, label, key) {
+      return h('a', { key, className: 'arku-console-link', href: CONSOLE_URLS[kind], target: '_blank', rel: 'noopener noreferrer' }, label)
+    }
     const CSS = `
 .arku-anchor { display: inline-flex; min-width: 0; font-size: calc(var(--dsh-content-font-size-secondary, 13px) - 1px); line-height: calc(20px + var(--dsh-content-font-delta-secondary, 0px)); }
 .arku-pill { display: inline-flex; align-items: center; gap: 6px; box-sizing: border-box; max-width: 100%; padding: 1px 8px; border: none; border-radius: var(--dsw-radius-sm); background: transparent; color: var(--dsw-alias-label-tertiary); font: inherit; font-variant-numeric: tabular-nums; line-height: inherit; white-space: nowrap; cursor: pointer; position: relative; }
@@ -515,6 +561,10 @@ window.__ModuleLoader__.load({
 .arku-link { appearance: none; border: 0; background: transparent; padding: 2px 6px; border-radius: 6px; color: var(--dsw-alias-label-secondary); font: inherit; font-size: 11px; line-height: 18px; cursor: pointer; white-space: nowrap; }
 .arku-link:hover:not(:disabled) { background: var(--dsw-alias-interactive-bg-hover); color: var(--dsw-alias-label-primary); }
 .arku-link:disabled { opacity: 0.45; cursor: not-allowed; }
+.arku-console-row { margin: 8px 0 0; }
+.arku-console-link { color: var(--dsw-alias-label-secondary); font-size: 11px; line-height: 16px; text-decoration: none; white-space: nowrap; }
+.arku-console-link:hover { color: var(--dsw-alias-state-business-primary); text-decoration: underline; }
+.arku-console-link:focus-visible { outline: 2px solid var(--dsw-alias-state-business-primary); outline-offset: 1px; border-radius: 3px; }
 .arku-setup { display: flex; flex-direction: column; gap: 8px; margin-top: 12px; padding-top: 12px; border-top: 0.5px solid var(--dsw-alias-border-l2); }
 .arku-hint { margin: 0; color: var(--dsw-alias-label-tertiary); font-size: 11px; line-height: 16px; overflow-wrap: anywhere; }
 .arku-field { display: flex; flex-direction: column; gap: 4px; }
@@ -603,6 +653,20 @@ window.__ModuleLoader__.load({
           }
           return L.paceWarning(label, dur)
         })
+      const hasPaceWarning = windows.some(w => w.pace?.exhaustsBeforeReset === true)
+      const hasDepleted = windows.some(w => w.pace?.depleted === true || (w.pace?.remainingPercent ?? remainingOf(w.percent)) === 0)
+      // 常态温和配速参考：未触发任何预警且未耗尽时，优先 5h（否则最紧窗口），仅在浮层以次级灰字展示
+      const paceRefCandidates = hasPaceWarning || hasDepleted ? [] : windows.filter(w => w.pace?.basis === 'window-delta' && Number(w.pace?.ratePerHour) > 0 && Number(w.pace?.etaMs) > 0)
+      const gentleWindow = paceRefCandidates.find(w => w.label === '5h')
+        ?? paceRefCandidates.slice().sort((a, b) => (a.pace?.remainingPercent ?? remainingOf(a.percent) ?? 101) - (b.pace?.remainingPercent ?? remainingOf(b.percent) ?? 101))[0]
+      let gentleNote = null
+      if (gentleWindow) {
+        const label = L.windowLabels[gentleWindow.label] ?? gentleWindow.label
+        const rate = fmtRatePerHour(Number(gentleWindow.pace.ratePerHour))
+        const dur = fmtDuration(Number(gentleWindow.pace.etaMs), L)
+        if (gentleWindow.used != null && gentleWindow.total != null) gentleNote = L.paceRefAfp(label, rate, dur)
+        else if (gentleWindow.used == null && gentleWindow.percent != null) gentleNote = L.paceRefPct(label, rate, dur)
+      }
       return h('div', { className: 'arku-section', key: item.product },
         h('div', { className: 'arku-title' },
           h('span', { className: 'arku-title-label' }, h(GaugeIcon), h('span', null, heading, exhaustedDaily ? h('span', { className: 'arku-warn' }, L.dailyExhaustedSuffix) : null)),
@@ -616,6 +680,30 @@ window.__ModuleLoader__.load({
         item.fallbackFor ? h('p', { className: 'arku-note', style: { marginTop: 6 } }, L.fallbackNote) : null,
         item.stale ? h('p', { className: 'arku-note', style: { marginTop: 6 } }, L.staleNote(fmtDateTime(item.staleFrom))) : null,
         paceWarnings.map((text, index) => h('p', { className: 'arku-pace', key: index }, text)),
+        gentleNote ? h('p', { className: 'arku-note', style: { marginTop: 6 }, key: 'pace-ref' }, gentleNote) : null,
+        hasPaceWarning || hasDepleted ? h('p', { className: 'arku-console-row', key: 'ark-console' }, consoleLink('ark', L.arkConsole)) : null,
+      )
+    }
+
+    /** 备选套餐余量（仅浮层、默认折叠）：摘要显示套餐名与最紧窗口余量；展开后复用 barRow。 */
+    function OtherPlansSection(items, now, L) {
+      const briefs = items.map(item => {
+        const tight = tightestWindow([item], now)
+        if (!tight) return item.label
+        const label = L.windowLabels[tight.window.label] ?? tight.window.label
+        return `${item.label} · ${L.planLeft(label, Math.round(tight.remainingPercent))}`
+      })
+      const blocks = items.map(item => {
+        const windows = (Array.isArray(item.windows) ? item.windows : []).filter(w => w.label !== 'daily')
+          .slice().sort((a, b) => (WINDOW_ORDER[a.label] ?? 9) - (WINDOW_ORDER[b.label] ?? 9))
+        return h('div', { key: item.product ?? item.label, style: { marginTop: 8 } },
+          h('div', { className: 'arku-note', style: { fontWeight: 500, marginBottom: 4 } }, item.label),
+          h('div', { className: 'arku-bars' }, windows.map(window => barRow(window, L.windowLabels[window.label] ?? window.label, now, L))),
+        )
+      })
+      return h('details', { className: 'arku-details-toggle', key: 'other-plans', style: { marginTop: 10 } },
+        h('summary', null, L.otherPlansSummary(briefs.join(L.otherPlansSep))),
+        h('div', null, blocks),
       )
     }
 
@@ -626,6 +714,7 @@ window.__ModuleLoader__.load({
           h('div', { className: 'arku-title' }, h('span', { className: 'arku-title-label' }, h(CoinIcon), h('span', null, L.balance))),
           h('div', { className: 'arku-rule', 'aria-hidden': true }),
           h('p', { className: 'arku-note' }, h('span', { className: 'arku-muted' }, L.missingBilling)),
+          h('p', { className: 'arku-console-row' }, consoleLink('iam', L.iamConsole, 'iam-console')),
         )
       }
       if (balance.error && balance.stale !== true) {
@@ -633,6 +722,7 @@ window.__ModuleLoader__.load({
           h('div', { className: 'arku-title' }, h('span', { className: 'arku-title-label' }, h(CoinIcon), h('span', null, L.balance))),
           h('div', { className: 'arku-rule', 'aria-hidden': true }),
           h('p', { className: 'arku-error' }, localizedError(balance.error, L)),
+          balance.error.code === 'invalid-credential' ? h('p', { className: 'arku-console-row' }, consoleLink('iam', L.iamConsole, 'iam-console')) : null,
         )
       }
       const rows = []
@@ -650,6 +740,7 @@ window.__ModuleLoader__.load({
           ? h('dl', { className: 'arku-details' }, rows.map(([label, value]) => h(React.Fragment, { key: label }, h('dt', null, label), h('dd', null, value))))
           : h('p', { className: 'arku-empty' }, L.noBalanceRows),
         balance.stale ? h('p', { className: 'arku-note', style: { marginTop: 6 } }, L.staleNote(fmtDateTime(balance.staleFrom))) : null,
+        h('p', { className: 'arku-console-row', key: 'billing-console' }, consoleLink('billing', L.billingConsole)),
       )
     }
 
@@ -657,19 +748,20 @@ window.__ModuleLoader__.load({
      * 解析 remote.credentials 关联子服务——同时兼容两代 Cordis 关联服务键：
      * DSH 0.4+（Cordis 改为 `remote:<ns>`）与 0.3.x（`remote.<ns>`）。该关联键不写进 inject，
      * 避免任一代宿主把另一代的拼写当作未注册服务而拒绝激活；改为使用时按属性 → 新键 → 旧键依次探测。
+     * @returns {{ service: object|null, source: 'prop'|'remote:credentials'|'remote.credentials'|'none' }} 命中的服务及来源（用于脱敏诊断）
      */
     function resolveCredentialService(ctx) {
       try {
         const direct = ctx?.remote?.credentials
-        if (direct) return direct
+        if (direct) return { service: direct, source: 'prop' }
       } catch { /* 继续尝试其它途径 */ }
       for (const key of ['remote:credentials', 'remote.credentials']) {
         try {
           const service = typeof ctx?.get === 'function' ? ctx.get(key) : null
-          if (service) return service
+          if (service) return { service, source: key }
         } catch { /* 换下一个键 */ }
       }
-      return null
+      return { service: null, source: 'none' }
     }
 
     function ArkUsageEntry(ctx) {
@@ -704,7 +796,7 @@ window.__ModuleLoader__.load({
         const anchorName = '--arku-stat-' + String(useId()).replace(/[^\w-]/g, '')
 
         const load = useCallback(async refresh => {
-          if (!providerId) return // 路由未就绪：不发请求
+          if (!providerId) return false // 路由未就绪：不发请求
           const params = new URLSearchParams()
           if (refresh) params.set('refresh', '1')
           if (providerId) params.set('provider', providerId)
@@ -712,14 +804,16 @@ window.__ModuleLoader__.load({
           try {
             const response = await fetch('/api/ark-plan-usage' + (params.size ? `?${params}` : ''), { headers: { accept: 'application/json' }, cache: 'no-store' })
             const payload = await response.json()
-            if (seq !== loadSeqRef.current) return
+            if (seq !== loadSeqRef.current) return false
             setState({ payload, error: null })
+            return payload?.ok !== false // 仅真正成功（含业务状态 ok）才算成功，用于手动刷新防抖
           } catch (error) {
-            if (seq !== loadSeqRef.current) return
+            if (seq !== loadSeqRef.current) return false
             // 路由切换后报错：不得沿用旧路由的 payload（防止残留旧 pill）
             setState(previous => (previous.payload?.route?.provider === providerId
               ? { payload: previous.payload, error: error?.message ?? String(error) }
               : { payload: null, error: error?.message ?? String(error) }))
+            return false
           }
         }, [providerId])
 
@@ -787,7 +881,7 @@ window.__ModuleLoader__.load({
         const saveKeys = async () => {
           setBusy(true); setNotice(null)
           try {
-            const remote = resolveCredentialService(ctx)
+            const { service: remote } = resolveCredentialService(ctx)
             if (!remote?.set) throw new Error(L.credUnavailable)
             const refs = payload?.refs?.default ?? DEFAULT_REFS
             const id = accessKeyId.trim()
@@ -817,7 +911,7 @@ window.__ModuleLoader__.load({
         const clearKeys = async () => {
           setBusy(true); setNotice(null)
           try {
-            const remote = resolveCredentialService(ctx)
+            const { service: remote } = resolveCredentialService(ctx)
             if (!remote?.unset) throw new Error(L.credUnavailable)
             const refs = payload?.refs?.default ?? DEFAULT_REFS
             await remote.unset(refs.accessKeyId)
@@ -848,7 +942,8 @@ window.__ModuleLoader__.load({
         /** 复制脱敏诊断包：剪贴板不可用 / 被拒绝时优雅降级为 notice 提示，不抛未捕获异常。 */
         const copyDiagnostics = async () => {
           try {
-            const text = buildDiagnosticsText({ payload, state, testResult, lang })
+            const { source: credService } = resolveCredentialService(ctx)
+            const text = buildDiagnosticsText({ payload, state, testResult, lang, credService })
             const clipboard = typeof navigator !== 'undefined' ? navigator.clipboard : null
             if (!clipboard || typeof clipboard.writeText !== 'function') throw new Error('clipboard unavailable')
             await clipboard.writeText(text)
@@ -862,11 +957,11 @@ window.__ModuleLoader__.load({
           if (refreshing || refreshingRef.current) return
           const now = Date.now()
           if (now - lastRefreshRef.current < 15000) { setNotice(L.tooFast); return }
-          lastRefreshRef.current = now
           setNotice(null)
           refreshingRef.current = true
           setRefreshing(true)
-          load(true).finally(() => { refreshingRef.current = false; setRefreshing(false) })
+          // 仅在本次 load(true) 成功返回（未进 catch 且 payload.ok !== false）后写入防抖时间；失败允许立即重试
+          load(true).then(ok => { if (ok) lastRefreshRef.current = Date.now() }).finally(() => { refreshingRef.current = false; setRefreshing(false) })
         }
 
         const settings = settingsOpen || missing ? h('div', { className: 'arku-setup' },
@@ -926,6 +1021,7 @@ window.__ModuleLoader__.load({
             h('summary', null, L.iamSummary),
             h('div', null,
               h('p', { className: 'arku-hint' }, L.iamHint),
+              h('p', { className: 'arku-console-row' }, consoleLink('iam', L.iamConsole, 'iam-console')),
             ),
           ),
         ) : null
@@ -942,13 +1038,25 @@ window.__ModuleLoader__.load({
               h('div', { className: 'arku-title' }, h('span', { className: 'arku-title-label' }, h(GaugeIcon), h('span', null, item.label))),
               h('div', { className: 'arku-rule', 'aria-hidden': true }),
               h('p', { className: 'arku-error' }, localizedError(item.error, L)),
+              item.error?.code === 'CREDENTIAL' ? h('p', { className: 'arku-console-row' }, consoleLink('iam', L.iamConsole, 'iam-console')) : null,
             ))
           }
+          // 区块 1b：备选套餐余量（仅浮层、默认折叠；L1 常驻条只读 payload.items，绝不受 otherPlans 影响）
+          const otherPlans = Array.isArray(payload.otherPlans) ? payload.otherPlans : []
+          if (otherPlans.length) body.push(OtherPlansSection(otherPlans, Date.now(), L))
           // 区块 2：余额
           if (payload.balance !== undefined) body.push(BalanceSection(payload.balance, L))
           // 区块 3：会话级 token / 缓存（仅浮层展开时渲染；宿主无 tokenUsage 投影或无数据时静默跳过）
-          const sessionLine = sessionUsageLine(tokenUsage, L)
-          if (sessionLine) body.push(h('p', { className: 'arku-session', key: 'session' }, sessionLine))
+          const sessionView = sessionUsageView(tokenUsage)
+          const sessionLine = sessionView ? sessionUsageLine(tokenUsage, L) : null
+          if (sessionLine) {
+            const hint = sessionView.lowCacheHit ? ` · ${L.cacheHitLow}` : ''
+            const main = hint && sessionLine.endsWith(hint) ? sessionLine.slice(0, -hint.length) : sessionLine
+            body.push(h('p', { className: 'arku-session', key: 'session', title: sessionUsageTitle(sessionView, L) },
+              main,
+              hint ? h('span', { className: 'arku-warn', key: 'low-cache' }, hint) : null,
+            ))
+          }
         }
 
         const panel = open ? createPortal(

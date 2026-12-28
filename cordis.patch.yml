@@ -8,6 +8,7 @@
         openApiHost: open.volcengineapi.com
         products: [agent-plan, coding-plan]
         includeBalance: true
+        showOtherPlans: false
         cacheSeconds: 60
         requestTimeoutMs: 15000
         lowBalanceWarn: 20

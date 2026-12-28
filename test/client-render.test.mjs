@@ -36,6 +36,14 @@ function findNode(node, predicate) {
   return null
 }
 
+function findAllNodes(node, predicate, out = []) {
+  if (node == null || typeof node !== 'object') return out
+  if (predicate(node)) out.push(node)
+  const children = Array.isArray(node.children) ? node.children : node.children ? [node.children] : []
+  for (const child of children) findAllNodes(child, predicate, out)
+  return out
+}
+
 function depsEqual(a, b) { return a.length === b.length && a.every((value, index) => Object.is(value, b[index])) }
 
 /** 构造组件挂载环境：vm 沙箱 + React 最小实现 + 可编程 fetch。 */
@@ -821,4 +829,250 @@ test('client inject 与凭据服务解析：兼容 0.4+ remote:credentials 与 0
   const none = await saveVia('none')
   assert.equal(none.credCalls.length, 0)
   assert.ok(collectText(none.output).includes('保存失败：凭据服务不可用（remote.credentials 未挂载）'), collectText(none.output))
+})
+
+test('手动刷新防抖：失败（抛错 / payload.ok=false）不锁 15s 允许立即重试；成功后立即再点才提示太快', async () => {
+  let phase = 'ok'
+  const harness = mountClient({ fetchImpl: async () => {
+    if (phase === 'throw') throw new Error('network down')
+    if (phase === 'bad') return { json: async () => ({ ok: false, code: 'INTERNAL', route: ROUTE, version: '1.4.0', message: 'boom' }) }
+    return { json: async () => FULL_PAYLOAD }
+  } })
+  await harness.mount('volcengine')
+  findNode(harness.output, node => node.type === 'button').props.onClick()
+  await harness.settle()
+  const refreshButton = () => findNode(harness.output, node => node.type === 'button' && collectText(node) === '刷新')
+  const before = harness.fetchCalls.length
+  phase = 'throw'
+  refreshButton().props.onClick()
+  await harness.settle()
+  assert.equal(harness.fetchCalls.length, before + 1)
+  assert.ok(!collectText(harness.output).includes('刷新太快'), '失败后不应提示太快')
+  phase = 'bad'
+  refreshButton().props.onClick()
+  await harness.settle()
+  assert.equal(harness.fetchCalls.length, before + 2, 'payload.ok=false 后应允许立即重试')
+  phase = 'ok'
+  refreshButton().props.onClick()
+  await harness.settle()
+  assert.equal(harness.fetchCalls.length, before + 3)
+  assert.equal(refreshButton().props.disabled, false, '成功后 refreshing 应复位')
+  refreshButton().props.onClick()
+  await harness.settle()
+  assert.equal(harness.fetchCalls.length, before + 3, '成功后 15 秒内应被防抖拦截')
+  assert.ok(collectText(harness.output).includes('刷新太快，请 15 秒后再试'))
+})
+
+test('复制诊断补入 host 行：configSource 与 credService 来源（prop / remote:credentials / remote.credentials / none）', async () => {
+  const payload = { ...FULL_PAYLOAD, version: '1.4.0', host: { configSource: 'configEditor', dshVersion: '0.4.0-rc.1' }, config: { lowBalanceWarn: 20, locale: 'auto', showOtherPlans: false } }
+  const copyVia = async (ctxMode, p = payload) => {
+    const harness = mountClient({ fetchImpl: fetchServing(p), ctxMode })
+    await harness.mount('volcengine')
+    findNode(harness.output, node => node.type === 'button').props.onClick()
+    await harness.settle()
+    findNode(harness.output, node => node.type === 'button' && collectText(node) === '设置').props.onClick()
+    await harness.settle()
+    findNode(harness.output, node => node.type === 'button' && collectText(node) === '复制诊断').props.onClick()
+    await harness.settle()
+    return harness.clipboardWrites[0]
+  }
+  assert.ok((await copyVia('prop')).includes('host: configSource=configEditor, credService=prop'))
+  assert.ok((await copyVia('colon')).includes('host: configSource=configEditor, credService=remote:credentials'))
+  assert.ok((await copyVia('dot')).includes('host: configSource=configEditor, credService=remote.credentials'))
+  assert.ok((await copyVia('none')).includes('host: configSource=configEditor, credService=none'))
+  // 旧 payload 无 host 字段时安全回退 configSource=none
+  assert.ok((await copyVia('prop', { ...FULL_PAYLOAD, version: '1.4.0' })).includes('host: configSource=none, credService=prop'))
+})
+
+test('控制台直达链接：余额区费用中心、套餐预警 / 耗尽时方舟控制台、缺权限与 IAM 折叠区；新窗口 noopener noreferrer、中英双语', async () => {
+  const linksOf = harness => findAllNodes(harness.output, node => node.type === 'a')
+  const open = async (payload, { locale, settings = false } = {}) => {
+    const p = locale ? { ...payload, config: { ...(payload.config ?? {}), locale } } : payload
+    const harness = mountClient({ fetchImpl: fetchServing(p) })
+    await harness.mount('volcengine')
+    const pill = harness.pill()
+    assert.ok(!pill.text.includes('去费用中心') && !pill.text.includes('Billing console'), 'L1 常驻条不应出现控制台链接')
+    findNode(harness.output, node => node.type === 'button').props.onClick()
+    await harness.settle()
+    if (settings) {
+      findNode(harness.output, node => node.type === 'button' && collectText(node) === (locale === 'en' ? 'Settings' : '设置')).props.onClick()
+      await harness.settle()
+    }
+    return harness
+  }
+  // 1) 正常 payload：余额区有费用中心链接；无套餐告警 → 无 Ark console；未开设置 → 无 IAM
+  let links = linksOf(await open(FULL_PAYLOAD))
+  let billing = links.find(a => a.props.href === 'https://console.volcengine.com/finance/overview')
+  assert.ok(billing, '余额区应有费用中心链接')
+  assert.equal(billing.props.target, '_blank')
+  assert.equal(billing.props.rel, 'noopener noreferrer')
+  assert.ok(collectText(billing).includes('去费用中心'))
+  assert.equal(links.some(a => a.props.href === 'https://console.volcengine.com/ark'), false, '无告警时不应出现方舟套餐链接')
+  assert.equal(links.some(a => a.props.href === 'https://console.volcengine.com/iam/usermanagement/user'), false, '未展开设置且无缺权限时不应出现 IAM 链接')
+  // 2) 打开设置：IAM 折叠区出现 IAM 链接
+  links = linksOf(await open(FULL_PAYLOAD, { settings: true }))
+  let iam = links.find(a => a.props.href === 'https://console.volcengine.com/iam/usermanagement/user')
+  assert.ok(iam)
+  assert.equal(iam.props.target, '_blank')
+  assert.equal(iam.props.rel, 'noopener noreferrer')
+  assert.ok(collectText(iam).includes('打开 IAM 控制台'))
+  // 3) 套餐预警：出现 Ark console 链接
+  const warnPayload = {
+    ...FULL_PAYLOAD,
+    items: [{ product: 'agent-plan', label: 'Agent Plan', windows: [{ ...FULL_PAYLOAD.items[0].windows[0], pace: { remainingPercent: 20, depleted: false, exhaustsBeforeReset: true, etaMs: 8100000, ratePerHour: 18 } }] }],
+  }
+  links = linksOf(await open(warnPayload))
+  const ark = links.find(a => a.props.href === 'https://console.volcengine.com/ark')
+  assert.ok(ark, '预警时应有方舟控制台链接')
+  assert.equal(ark.props.target, '_blank')
+  assert.equal(ark.props.rel, 'noopener noreferrer')
+  assert.ok(collectText(ark).includes('查看方舟套餐'))
+  // 3b) 窗口已耗尽同样出现 Ark console
+  const depletedPayload = {
+    ...FULL_PAYLOAD,
+    items: [{ product: 'agent-plan', label: 'Agent Plan', windows: [{ ...FULL_PAYLOAD.items[0].windows[0], pace: { remainingPercent: 0, depleted: true, exhaustsBeforeReset: false, etaMs: 0, ratePerHour: 0 } }] }],
+  }
+  assert.ok(linksOf(await open(depletedPayload)).some(a => a.props.href === 'https://console.volcengine.com/ark'), '窗口耗尽时应有方舟控制台链接')
+  // 4) 余额缺权限（403）：出现 IAM console 链接
+  links = linksOf(await open({ ...FULL_PAYLOAD, balance: { error: { code: 'missing-billing-permission', message: '403' } } }))
+  assert.ok(links.some(a => a.props.href === 'https://console.volcengine.com/iam/usermanagement/user' && collectText(a).includes('打开 IAM 控制台')))
+  // 4b) 套餐 CREDENTIAL（401/403）与余额 invalid-credential 也提供 IAM 链接
+  links = linksOf(await open({ ...FULL_PAYLOAD, items: [{ product: 'agent-plan', label: 'Agent Plan', error: { code: 'CREDENTIAL', message: '403：缺 ArkReadOnlyAccess 权限。请检查 AK/SK 与 ArkReadOnlyAccess 权限。' } }] }))
+  assert.ok(links.some(a => a.props.href === 'https://console.volcengine.com/iam/usermanagement/user'), '套餐权限错误应给出 IAM 链接')
+  links = linksOf(await open({ ...FULL_PAYLOAD, balance: { error: { code: 'invalid-credential', message: '401 invalid' } } }))
+  assert.ok(links.some(a => a.props.href === 'https://console.volcengine.com/iam/usermanagement/user'), '余额凭证错误应给出 IAM 链接')
+  // 5) 英文标签
+  const enTexts = linksOf(await open(warnPayload, { locale: 'en', settings: true })).map(a => collectText(a))
+  assert.ok(enTexts.includes('Billing console'), enTexts.join(' | '))
+  assert.ok(enTexts.includes('Ark console'), enTexts.join(' | '))
+  assert.ok(enTexts.includes('Open IAM'), enTexts.join(' | '))
+})
+
+test('浮层常态温和配速参考：未触发预警时显示（AFP/h 与 %/h，中英），触发预警不重复，L1 不变', async () => {
+  const baseWindow = FULL_PAYLOAD.items[0].windows[0]
+  const payloadWith = (windows, locale) => ({ ...FULL_PAYLOAD, config: { lowBalanceWarn: 20, ...(locale ? { locale } : {}) }, items: [{ product: 'agent-plan', label: 'Agent Plan', windows }] })
+  const openText = async payload => {
+    const harness = mountClient({ fetchImpl: fetchServing(payload) })
+    await harness.mount('volcengine')
+    const pillText = harness.pill().text
+    findNode(harness.output, node => node.type === 'button').props.onClick()
+    await harness.settle()
+    return { text: collectText(harness.output), pillText }
+  }
+  const afpWindow = { ...baseWindow, pace: { remainingPercent: 78, depleted: false, exhaustsBeforeReset: false, basis: 'window-delta', ratePerHour: 12.4, etaMs: 6 * 3600 * 1000 + 20 * 60 * 1000 } }
+  const ref = await openText(payloadWith([afpWindow]))
+  assert.ok(ref.text.includes('5h 当前配速 ~12 AFP/h · 预计可用 6h20m'), ref.text)
+  assert.ok(!ref.pillText.includes('当前配速') && !ref.pillText.includes('配速'), 'L1 常驻条不应出现温和配速文案')
+  assert.ok(!ref.text.includes('早于重置'), '未触发预警时不应出现黄色预警句')
+  const refEn = await openText(payloadWith([afpWindow], 'en'))
+  assert.ok(refEn.text.includes('5h pace ~12 AFP/h · ~6h20m left'), refEn.text)
+  // Coding Plan 百分比窗口
+  const pctWindow = { label: '5h', used: null, total: null, percent: 60, resetAt: new Date(Date.now() + 7200000).toISOString(), pace: { remainingPercent: 40, depleted: false, exhaustsBeforeReset: false, basis: 'window-delta', ratePerHour: 15.2, etaMs: 22800000 } }
+  const pct = await openText(payloadWith([pctWindow]))
+  assert.ok(pct.text.includes('5h 当前配速 ~15%/h · 预计可用 6h20m'), pct.text)
+  const pctEn = await openText(payloadWith([pctWindow], 'en'))
+  assert.ok(pctEn.text.includes('5h pace ~15%/h · ~6h20m left'), pctEn.text)
+  // 优先 5h 而非更紧的 weekly（均有 window-delta）
+  const weeklyRef = { ...baseWindow, label: 'weekly', pace: { remainingPercent: 20, depleted: false, exhaustsBeforeReset: false, basis: 'window-delta', ratePerHour: 3.4, etaMs: 22800000 } }
+  const both = await openText(payloadWith([afpWindow, weeklyRef]))
+  assert.ok(both.text.includes('5h 当前配速 ~12 AFP/h'), both.text)
+  assert.ok(!both.text.includes('近1周 当前配速'), both.text)
+  // 无 5h（或 5h 无 window-delta）时取带 window-delta 的最紧窗口
+  const no5h = await openText(payloadWith([{ ...afpWindow, pace: { ...afpWindow.pace, basis: 'average' } }, { ...weeklyRef, label: 'monthly', pace: { ...weeklyRef.pace, remainingPercent: 15, ratePerHour: 8.2 } }]))
+  assert.ok(no5h.text.includes('近1月 当前配速 ~8.2 AFP/h'), no5h.text)
+  assert.ok(!no5h.text.includes('5h 当前配速'), no5h.text)
+  // 已触发 exhaustsBeforeReset：仅显示黄色预警（含速率），不重复温和参考
+  const warnWindow = { ...afpWindow, pace: { ...afpWindow.pace, exhaustsBeforeReset: true, etaMs: 8100000, ratePerHour: 18.04 } }
+  const warn = await openText(payloadWith([warnWindow]))
+  assert.ok(warn.text.includes('5h按当前配速（~18 AFP/h）2h15m 后耗尽，早于重置'), warn.text)
+  assert.ok(!warn.text.includes('预计可用'), '触发预警时不应重复显示温和参考')
+  const warnEn = await openText(payloadWith([warnWindow], 'en'))
+  assert.ok(warnEn.text.includes('5h runs out in 2h15m (~18 AFP/h), before reset'), warnEn.text)
+  assert.ok(!warnEn.text.includes('pace ~'), warnEn.text)
+  // 无 basis / 非 window-delta：不显示温和参考
+  const noBasis = await openText(FULL_PAYLOAD)
+  assert.ok(!noBasis.text.includes('预计可用') && !noBasis.text.includes('pace ~'), noBasis.text)
+})
+
+test('备选套餐 otherPlans：L1 只读 payload.items 不变；浮层内默认折叠 details 展示摘要与窗口进度条（中英）', async () => {
+  const future = new Date(Date.now() + 7200000).toISOString()
+  const otherPlans = [{
+    product: 'coding-plan', label: 'Coding Plan', subscribed: true,
+    windows: [
+      { label: '5h', used: null, total: null, percent: 8, resetAt: future, pace: { remainingPercent: 92, depleted: false, exhaustsBeforeReset: false, basis: 'window-delta', ratePerHour: 3, etaMs: 3600000 } },
+      { label: 'weekly', used: null, total: null, percent: 5, resetAt: future, pace: { remainingPercent: 95, depleted: false, exhaustsBeforeReset: false, basis: 'average', ratePerHour: 1, etaMs: 3600000 } },
+    ],
+  }]
+  const base = { ...FULL_PAYLOAD, version: '1.4.0', config: { lowBalanceWarn: 20, showOtherPlans: true } }
+  const baseline = mountClient({ fetchImpl: fetchServing({ ...base, otherPlans: undefined }) })
+  await baseline.mount('volcengine')
+  const baselinePill = baseline.pill()
+  const harness = mountClient({ fetchImpl: fetchServing({ ...base, otherPlans }) })
+  await harness.mount('volcengine')
+  const pill = harness.pill()
+  assert.equal(pill.text, baselinePill.text, 'otherPlans 不得影响 L1 pill 文案')
+  assert.equal(pill.className, baselinePill.className, 'otherPlans 不得影响 L1 颜色语义')
+  assert.ok(!pill.text.includes('Coding Plan') && !pill.text.includes('92%'), pill.text)
+  findNode(harness.output, node => node.type === 'button').props.onClick()
+  await harness.settle()
+  const details = findNode(harness.output, node => node.type === 'details' && node.props?.className === 'arku-details-toggle')
+  assert.ok(details, '应渲染备选套餐 <details>')
+  assert.ok(!details.props.open, '备选套餐默认收起')
+  const detailsText = collectText(details)
+  assert.ok(detailsText.includes('其它已订阅套餐（Coding Plan · 5h剩 92%）'), detailsText)
+  assert.ok(detailsText.includes('Coding Plan'), detailsText)
+  assert.ok(detailsText.includes('已用 8% · 剩 92%'), detailsText)
+  assert.ok(detailsText.includes('已用 5% · 剩 95%'), detailsText)
+  assert.ok(findAllNodes(details, node => node.type === 'div' && node.props?.className === 'arku-bars').length >= 1, '应复用 barRow 渲染进度条容器')
+  assert.ok(findAllNodes(details, node => node.props?.className === 'arku-bar-row').length === 2, '应渲染备选套餐的两个窗口进度条')
+  // 英文摘要
+  const en = mountClient({ fetchImpl: fetchServing({ ...base, config: { ...base.config, locale: 'en' }, otherPlans }) })
+  await en.mount('volcengine')
+  findNode(en.output, node => node.type === 'button').props.onClick()
+  await en.settle()
+  const enDetails = findNode(en.output, node => node.type === 'details' && node.props?.className === 'arku-details-toggle')
+  assert.ok(collectText(enDetails).includes('Other subscribed plans (Coding Plan · 5h 92% left)'), collectText(enDetails))
+  // 没有 otherPlans 时不渲染该折叠块
+  const none = mountClient({ fetchImpl: fetchServing({ ...FULL_PAYLOAD, config: { lowBalanceWarn: 20 } }) })
+  await none.mount('volcengine')
+  findNode(none.output, node => node.type === 'button').props.onClick()
+  await none.settle()
+  assert.equal(findNode(none.output, node => node.type === 'details' && node.props?.className === 'arku-details-toggle'), null)
+})
+
+test('会话缓存深化：输入 ≥ 50k 且低命中才提示「缓存命中偏低」；title 含四桶明细；短会话 / 高命中不误报；中英双语', async () => {
+  const inspect = async (tokenUsage, locale) => {
+    const payload = { ...FULL_PAYLOAD, config: { lowBalanceWarn: 20, ...(locale ? { locale } : {}) } }
+    const harness = mountClient({ fetchImpl: fetchServing(payload), tokenUsage })
+    await harness.mount('volcengine')
+    findNode(harness.output, node => node.type === 'button').props.onClick()
+    await harness.settle()
+    const session = findNode(harness.output, node => node.type === 'p' && node.props?.className === 'arku-session')
+    return { text: collectText(harness.output), session, sessionText: session ? collectText(session) : null }
+  }
+  // 长上下文 + 无缓存读取
+  const lowNone = await inspect({ uncachedInputTokens: 60000, cacheReadTokens: 0, cacheWriteTokens: 0, outputTokens: 1200 })
+  assert.ok(lowNone.sessionText.includes('本会话 · 输入 60.0k / 输出 1.2k · 缓存命中偏低'), lowNone.sessionText)
+  assert.equal(lowNone.session.props.title, '未缓存输入: 60,000 · 缓存读取: 0 · 缓存写入: 0 · 输出 token: 1,200')
+  const warnSpan = findNode(lowNone.session, node => node.type === 'span' && node.props?.className === 'arku-warn')
+  assert.ok(warnSpan && collectText(warnSpan).includes('缓存命中偏低'))
+  // 长上下文 + 命中率 < 20%
+  const lowPct = await inspect({ uncachedInputTokens: 56000, cacheReadTokens: 4000, cacheWriteTokens: 0, outputTokens: 500 })
+  assert.ok(lowPct.sessionText.includes('缓存命中 6.7%') && lowPct.sessionText.includes('缓存命中偏低'), lowPct.sessionText)
+  const lowPctWarn = findNode(lowPct.session, node => node.type === 'span' && node.props?.className === 'arku-warn')
+  assert.ok(lowPctWarn, '低命中提示应使用 .arku-warn 轻提示')
+  // 短会话低命中：不提示，title 仍含四桶明细
+  const short = await inspect({ uncachedInputTokens: 18000, cacheReadTokens: 0, cacheWriteTokens: 0, outputTokens: 500 })
+  assert.ok(short.sessionText.includes('本会话 · 输入 18.0k / 输出 500'), short.sessionText)
+  assert.ok(!short.sessionText.includes('缓存命中偏低'), short.sessionText)
+  assert.equal(short.session.props.title, '未缓存输入: 18,000 · 缓存读取: 0 · 缓存写入: 0 · 输出 token: 500')
+  // 长上下文高命中：不误报，title 仍含四桶明细
+  const high = await inspect({ uncachedInputTokens: 10000, cacheReadTokens: 50000, cacheWriteTokens: 0, outputTokens: 1200 })
+  assert.ok(high.sessionText.includes('缓存命中 83.3%'), high.sessionText)
+  assert.ok(!high.sessionText.includes('缓存命中偏低'), high.sessionText)
+  assert.equal(high.session.props.title, '未缓存输入: 10,000 · 缓存读取: 50,000 · 缓存写入: 0 · 输出 token: 1,200')
+  // 英文低命中与 title
+  const en = await inspect({ uncachedInputTokens: 60000, cacheReadTokens: 0, cacheWriteTokens: 0, outputTokens: 1200 }, 'en')
+  assert.ok(en.sessionText.includes('Session · In 60.0k / Out 1.2k · low cache hit'), en.sessionText)
+  assert.equal(en.session.props.title, 'Uncached input: 60,000 · Cache read: 0 · Cache write: 0 · Output tokens: 1,200')
 })
