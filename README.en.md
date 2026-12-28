@@ -33,6 +33,7 @@ An **unofficial** lightweight DeepSeek Harness plugin: on Volcengine Ark models 
 - **Gentle pace reference & other plans**: without a warning, a secondary-gray pace reference appears in the popover (`5h pace ~12 AFP/h · ~6h20m left`); with `showOtherPlans` enabled, other subscribed plans are available in a collapsed section below the main plan.
 - **Session cache signal**: for long contexts (input ≥ 50k tokens) with a low cache hit rate, the session line appends a restrained `· low cache hit` hint and a native `title` tooltip shows all four buckets.
 - **Ark models only**: the pill is hidden automatically on DeepSeek and other models (fixed behavior, no toggle).
+- **Cross-model quota-reset alert**: a plugin-level monitor remembers each plan window's reset time and lowest remaining percentage for the period; once `resetAt + 5s` passes, a persistent bottom-right toast appears (`Volcengine Ark quota refreshed`, with the fresh remaining or a fallback line). Policy `notifyOnReset: all / low / off`. Waiting uses only local clock comparison with zero network requests, and the pill stays completely hidden on non-Volcengine models.
 - **Redacted one-click diagnostics**: **Copy diagnostics** next to **Test connection** in Settings produces compact text ready to paste into a GitHub Bug Report (plugin version, UI language, route, masked account and source, `lowBalanceWarn` / `locale`, structured test-connection states, current error codes); it never includes AK/SK, raw error messages, or logs.
 - **Save-time guard**: an `ark-` Ark inference API key is blocked before saving (it cannot query quota/balance) — nothing is written to the credential store and a bilingual notice is shown.
 - **Read-only, least privilege**: only read-only Volcengine OpenAPI calls; no cloud resources are modified, no model routes registered, no tools injected into the LLM.
@@ -163,6 +164,8 @@ Alternatively, set environment variables before starting DSH. Resolution priorit
 - Both Agent Plan (absolute usage) and Coding Plan (percentages normalized to `%/h`) are supported; no warning without `resetAt`.
 </details>
 
+- **Cross-model quota-reset alert (`notifyOnReset`)**: the monitor is a plugin-level singleton independent of the pill/dock and the current model. On every valid Volcengine response (including `otherPlans` when `showOtherPlans` is on) it records each subscribed window (`5h` / `weekly` / `monthly`, ignoring `daily`) with its `resetAt` and period-lowest remaining into `localStorage` (key `arku:reset-watch:v1`; falls back to memory when unavailable), together with the latest policy and language. After switching to DeepSeek or another non-Volcengine model the pill remains unrendered; while waiting it only compares the local clock every 30 s (plus an immediate check on `visibilitychange` back to visible) with **zero network requests**. Once `resetAt + 5s` passes it issues at most one merged read-only validation `refresh=1` request per provider: on success it writes back the new period and shows `Agent Plan 5h quota refreshed · 100% left`; on failure / offline / missing credentials it degrades to `Agent Plan 5h quota reset time reached` and still alerts. Policy: `off` never; `low` only when `minRemaining <= 20%` (including 0); `all` only when really consumed this period (`< 100%`). Each `product:window:resetAt` is deduplicated persistently (latest 64 kept) and targets older than 24 h are silently removed. The toast mounts at the bottom-right (`z-index: 1200`, `createElement` + `textContent` only), **never auto-dismisses**, and contains `GaugeIcon`, a title, detail lines, **Got it** and ×; windows firing together or newly due later merge into the same toast, removed only by a manual click. A `new Notification` is attempted only while the page is hidden and permission is already granted (never calls `requestPermission()`). The watch state lives only in local `localStorage` and contains no AK/SK or account data.
+
 ## Configuration
 
 Edit values in the plugin manager. Defaults work for most users.
@@ -178,6 +181,7 @@ Edit values in the plugin manager. Defaults work for most users.
 | `requestTimeoutMs` | `15000` | Per-request timeout in milliseconds (1000–60000) |
 | `lowBalanceWarn` | `20` | Available balance below this turns the pill yellow (CNY accounts or when `currency` is absent; `0` disables) |
 | `locale` | `auto` | UI language: `auto` (follow the host) / `zh` / `en` |
+| `notifyOnReset` | `all` | Quota-reset alert policy: `all` (windows really consumed this period, `< 100%`) / `low` (only when `minRemaining <= 20%`, including 0) / `off`; invalid values fall back to `all` |
 | `snapshotFile` | empty (default `~/.dsh/ark-plan-usage/pace-snapshots.json`) | Pace snapshot file path |
 
 ## Privacy & security

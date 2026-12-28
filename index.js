@@ -36,6 +36,7 @@ export const Config = z.object({
   requestTimeoutMs: z.number().min(1000).max(60000).default(15000),
   lowBalanceWarn: z.number().min(0).default(20).volatile(),
   locale: z.string().default('auto').volatile(), // 'auto' | 'zh' | 'en'（读配置时规范化）
+  notifyOnReset: z.string().default('all').volatile(), // 'off' | 'low' | 'all'（读配置时规范化）
   snapshotFile: z.string().default(''),
 })
 
@@ -210,6 +211,7 @@ export async function apply(ctx, config) {
     requestTimeoutMs: read(config.requestTimeoutMs) ?? 15000,
     lowBalanceWarn: read(config.lowBalanceWarn) ?? 20,
     locale: ['zh', 'en'].includes(read(config.locale)) ? read(config.locale) : 'auto',
+    notifyOnReset: ['off', 'low', 'all'].includes(read(config.notifyOnReset)) ? read(config.notifyOnReset) : 'all',
   })
 
   /** 普通对象（字面量 / null 原型）判定：Date / RegExp / Map 等非普通对象原样返回，不递归。 */
@@ -424,10 +426,11 @@ export async function apply(ctx, config) {
   const buildPayload = async ({ refresh = false, provider = '' } = {}) => {
     const configLookups = []
     const cfg = readConfig()
+    const publicConfig = { lowBalanceWarn: cfg.lowBalanceWarn, locale: cfg.locale, showOtherPlans: cfg.showOtherPlans, notifyOnReset: cfg.notifyOnReset }
     const route = classifyProvider(provider, { mode: officialMode(configLookups), piProviders: piProviders(configLookups) })
     if (!route.volcengine) {
-      // 非火山路由：不读凭据、不发任何上游请求（前端对非火山路由也不渲染）。
-      return { ok: true, route: { provider, ...route }, items: [], version: PLUGIN_VERSION, host: hostView(configLookups) }
+      // 非火山路由：不读凭据、不发任何上游请求（前端对非火山路由也不渲染）；仅回传最新 config（如 notifyOnReset）供客户端即时生效。
+      return { ok: true, route: { provider, ...route }, items: [], version: PLUGIN_VERSION, host: hostView(configLookups), config: publicConfig }
     }
     const cred = await resolveCredentials(cfg)
     const refs = { default: { accessKeyId: cfg.accessKeyIdEnv, accessKeySecret: cfg.accessKeySecretEnv } }
@@ -439,7 +442,7 @@ export async function apply(ctx, config) {
         host: hostView(configLookups),
         route: { provider, ...route },
         refs,
-        config: { lowBalanceWarn: cfg.lowBalanceWarn, locale: cfg.locale, showOtherPlans: cfg.showOtherPlans },
+        config: publicConfig,
       message: '未配置 AK/SK。可在设置中填写，或配置环境变量（ARK_ACCESS_KEY_ID / ARK_ACCESS_KEY_SECRET 等）。',
       }
     }
@@ -488,7 +491,7 @@ export async function apply(ctx, config) {
       route: { provider, ...route },
       account,
       refs,
-      config: { lowBalanceWarn: cfg.lowBalanceWarn, locale: cfg.locale, showOtherPlans: cfg.showOtherPlans },
+      config: publicConfig,
       balance: balance ?? undefined,
       items,
       ...(cfg.showOtherPlans ? { otherPlans } : {}),

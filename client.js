@@ -55,6 +55,11 @@ window.__ModuleLoader__.load({
         billingConsole: '去费用中心',
         arkConsole: '查看方舟套餐',
         iamConsole: '打开 IAM 控制台',
+        toastTitle: '火山方舟额度已刷新',
+        toastRefreshed: (label, win, pct) => `${label} ${win} 额度已刷新 · 当前剩 ${pct}`,
+        toastReached: (label, win) => `${label} ${win} 额度已到重置时间`,
+        gotIt: '知道了',
+        closeToast: '关闭提醒',
         settingsNote: '优先使用此处保存的密钥；未配置时读取环境变量（ARK_ACCESS_KEY_ID / ARK_ACCESS_KEY_SECRET）。勿填推理 API Key（ark- 开头）。',
         pasteLabel: '粘贴 AK/SK',
         pastePlaceholder: 'AK:SK 或分两行粘贴',
@@ -139,6 +144,11 @@ window.__ModuleLoader__.load({
         billingConsole: 'Billing console',
         arkConsole: 'Ark console',
         iamConsole: 'Open IAM',
+        toastTitle: 'Volcengine Ark quota refreshed',
+        toastRefreshed: (label, win, pct) => `${label} ${win} quota refreshed · ${pct} left`,
+        toastReached: (label, win) => `${label} ${win} quota reset time reached`,
+        gotIt: 'Got it',
+        closeToast: 'Dismiss notification',
         settingsNote: 'Stored keys are tried first; otherwise environment variables (ARK_ACCESS_KEY_ID / ARK_ACCESS_KEY_SECRET). Do not use an inference API key (starts with ark-).',
         pasteLabel: 'Paste AK/SK',
         pastePlaceholder: 'Paste AK:SK or two lines',
@@ -416,8 +426,8 @@ window.__ModuleLoader__.load({
         `lang: ${dash(lang)}`,
         `route: provider=${dash(route.provider)}, mode=${dash(route.mode)}, tag=${dash(route.tag)}`,
         `account: label=${dash(account.label)}, source=${dash(account.source)}`,
-        `config: lowBalanceWarn=${dash(config.lowBalanceWarn)}, locale=${dash(config.locale)}`,
-        `host: configSource=${payload?.host?.configSource ?? 'none'}, credService=${credService}`,
+        `config: lowBalanceWarn=${dash(config.lowBalanceWarn)}, locale=${dash(config.locale)}, showOtherPlans=${dash(config.showOtherPlans)}, notifyOnReset=${dash(config.notifyOnReset)}`,
+        `host: configSource=${payload?.host?.configSource ?? 'none'}, credService=${credService}, dshVersion=${payload?.host?.dshVersion == null || payload?.host?.dshVersion === '' ? 'none' : String(payload.host.dshVersion)}`,
         `test.ark: ${outcome(testResult?.ark)}`,
         `test.billing: ${outcome(testResult?.billing)}`,
         `error: ${errorCodes.length ? errorCodes.join(', ') : 'none'}`,
@@ -490,13 +500,32 @@ window.__ModuleLoader__.load({
 
     /* ═══════════════ 4. React 渲染 ═══════════════ */
 
+    const GAUGE_OUTLINE = 'M3.4041 13.096C2.49514 12.187 1.87614 11.0288 1.62537 9.76798C1.37459 8.50716 1.50331 7.20028 1.99525 6.01261C2.48719 4.82494 3.32025 3.80981 4.3891 3.09557C5.45795 2.38134 6.71458 2.00008 8.0001 2C9.28563 2.00008 10.5423 2.38134 11.6111 3.09557C12.68 3.80981 13.513 4.82494 14.005 6.01261C14.4969 7.20028 14.6256 8.50716 14.3748 9.76798C14.1241 11.0288 13.5051 12.187 12.5961 13.096'
+    const GAUGE_NEEDLE = 'M8 8.49994L11.6114 4.88855'
+    const GAUGE_HUB = 'M8 9.75C8.69036 9.75 9.25 9.19036 9.25 8.5C9.25 7.80964 8.69036 7.25 8 7.25C7.30964 7.25 6.75 7.80964 6.75 8.5C6.75 9.19036 7.30964 9.75 8 9.75Z'
     /** 14px 线性仪表图标（currentColor），沿用原生 ActivityPill 的 gauge-outline 图形（见 NOTICE）。 */
     function GaugeIcon() {
       return h('svg', { viewBox: '0 0 16 16', width: 14, height: 14, fill: 'none', 'aria-hidden': true },
-        h('path', { d: 'M3.4041 13.096C2.49514 12.187 1.87614 11.0288 1.62537 9.76798C1.37459 8.50716 1.50331 7.20028 1.99525 6.01261C2.48719 4.82494 3.32025 3.80981 4.3891 3.09557C5.45795 2.38134 6.71458 2.00008 8.0001 2C9.28563 2.00008 10.5423 2.38134 11.6111 3.09557C12.68 3.80981 13.513 4.82494 14.005 6.01261C14.4969 7.20028 14.6256 8.50716 14.3748 9.76798C14.1241 11.0288 13.5051 12.187 12.5961 13.096', stroke: 'currentColor', strokeWidth: 1, vectorEffect: 'non-scaling-stroke' }),
-        h('path', { d: 'M8 8.49994L11.6114 4.88855', stroke: 'currentColor', strokeWidth: 1, vectorEffect: 'non-scaling-stroke' }),
-        h('path', { d: 'M8 9.75C8.69036 9.75 9.25 9.19036 9.25 8.5C9.25 7.80964 8.69036 7.25 8 7.25C7.30964 7.25 6.75 7.80964 6.75 8.5C6.75 9.19036 7.30964 9.75 8 9.75Z', fill: 'currentColor' }),
+        h('path', { d: GAUGE_OUTLINE, stroke: 'currentColor', strokeWidth: 1, vectorEffect: 'non-scaling-stroke' }),
+        h('path', { d: GAUGE_NEEDLE, stroke: 'currentColor', strokeWidth: 1, vectorEffect: 'non-scaling-stroke' }),
+        h('path', { d: GAUGE_HUB, fill: 'currentColor' }),
       )
+    }
+    /** 用原生 DOM 安全 API 创建同一仪表图标（供插件级常驻浮窗使用；不使用 HTML 字符串注入）。 */
+    function createGaugeIconElement(doc) {
+      const SVG_NS = 'http://www.w3.org/2000/svg'
+      const svg = doc.createElementNS(SVG_NS, 'svg')
+      for (const [name, value] of [['viewBox', '0 0 16 16'], ['width', '14'], ['height', '14'], ['fill', 'none'], ['aria-hidden', 'true']]) svg.setAttribute(name, value)
+      const addPath = (d, attrs) => {
+        const pathNode = doc.createElementNS(SVG_NS, 'path')
+        pathNode.setAttribute('d', d)
+        for (const [name, value] of Object.entries(attrs)) pathNode.setAttribute(name, String(value))
+        svg.appendChild(pathNode)
+      }
+      addPath(GAUGE_OUTLINE, { stroke: 'currentColor', 'stroke-width': 1, 'vector-effect': 'non-scaling-stroke' })
+      addPath(GAUGE_NEEDLE, { stroke: 'currentColor', 'stroke-width': 1, 'vector-effect': 'non-scaling-stroke' })
+      addPath(GAUGE_HUB, { fill: 'currentColor' })
+      return svg
     }
     function CoinIcon() {
       return h('svg', { viewBox: '0 0 16 16', width: 14, height: 14, fill: 'none', 'aria-hidden': true },
@@ -546,6 +575,17 @@ window.__ModuleLoader__.load({
 .arku-error { color: var(--dsw-alias-state-error-primary); font-size: 11px; line-height: 16px; overflow-wrap: anywhere; margin: 0; }
 .arku-note { margin: 0; color: var(--dsw-alias-label-tertiary); font-size: 11px; line-height: 16px; }
 .arku-session { margin: 12px 0 0; color: var(--dsw-alias-label-tertiary); font-size: 11px; line-height: 16px; overflow-wrap: anywhere; }
+.arku-toast { position: fixed; right: 16px; bottom: 16px; z-index: 1200; max-width: 340px; box-sizing: border-box; display: flex; align-items: flex-start; gap: 10px; padding: 12px 14px; border: 0.5px solid var(--dsw-alias-border-l2); border-radius: var(--dsw-radius-lg); background: var(--dsw-alias-bg-l2); box-shadow: var(--dsw-alias-shadow-md); color: var(--dsw-alias-label-primary); font-size: 12px; line-height: 18px; }
+.arku-toast-icon { flex: none; display: inline-flex; margin-top: 1px; color: var(--dsw-alias-state-business-primary); }
+.arku-toast-icon svg { width: 14px; height: 14px; display: block; }
+.arku-toast-body { min-width: 0; display: flex; flex-direction: column; gap: 4px; }
+.arku-toast-title { font-weight: 500; color: var(--dsw-alias-label-primary); }
+.arku-toast-list { display: flex; flex-direction: column; gap: 2px; color: var(--dsw-alias-label-secondary); }
+.arku-toast-line { overflow-wrap: anywhere; }
+.arku-toast-dismiss { align-self: flex-start; margin-top: 2px; height: 24px; padding: 0 8px; border: 0.5px solid var(--dsw-alias-border-l2); border-radius: 6px; background: transparent; color: var(--dsw-alias-label-primary); font: inherit; font-size: 11px; line-height: 22px; cursor: pointer; }
+.arku-toast-dismiss:hover { color: var(--dsw-alias-state-business-primary); border-color: currentColor; }
+.arku-toast-close { flex: none; appearance: none; border: 0; background: transparent; padding: 0 2px; color: var(--dsw-alias-label-secondary); font: inherit; font-size: 16px; line-height: 16px; cursor: pointer; }
+.arku-toast-close:hover { color: var(--dsw-alias-label-primary); }
 .arku-bars { display: flex; flex-direction: column; gap: 8px; margin-top: 2px; }
 .arku-bar-row { display: grid; grid-template-columns: 40px minmax(60px, 150px) 1fr; align-items: center; gap: 10px; }
 .arku-bar-label { color: var(--dsw-alias-label-secondary); white-space: nowrap; }
@@ -764,7 +804,273 @@ window.__ModuleLoader__.load({
       return { service: null, source: 'none' }
     }
 
-    function ArkUsageEntry(ctx) {
+    /* ============ 插件级重置监控器（独立于 ArkPlanUsageEntry / isVolc；等待期间零网络请求） ============ */
+    const RESET_WATCH_KEY = 'arku:reset-watch:v1'
+    const RESET_WATCH_WINDOWS = ['5h', 'weekly', 'monthly']
+    const RESET_GRACE_MS = 5000
+    const RESET_STALE_MS = 24 * 60 * 60 * 1000
+    const RESET_NOTIFIED_MAX = 64
+
+    /** 窗口剩余百分比：优先 pace.remainingPercent，其次 percent，最后 used/total。 */
+    const remainingPercentOf = window => {
+      if (window?.pace?.remainingPercent != null && Number.isFinite(Number(window.pace.remainingPercent))) return Math.max(0, Math.min(100, Number(window.pace.remainingPercent)))
+      if (window?.percent != null && Number.isFinite(Number(window.percent))) return Math.max(0, Math.min(100, 100 - Number(window.percent)))
+      if (window?.used != null && window?.total != null && Number(window.total) > 0) return Math.max(0, Math.min(100, 100 * (1 - Number(window.used) / Number(window.total))))
+      return null
+    }
+
+    const emptyWatchState = () => ({ targets: {}, notified: [], mode: 'all', lang: null })
+    const normalizeWatchState = parsed => {
+      const next = emptyWatchState()
+      if (!parsed || typeof parsed !== 'object') return next
+      if (parsed.targets && typeof parsed.targets === 'object') {
+        for (const [key, target] of Object.entries(parsed.targets)) {
+          if (!target || typeof target !== 'object') continue
+          if (typeof target.product !== 'string' || typeof target.windowLabel !== 'string') continue
+          if (typeof target.resetAt !== 'string' || !Number.isFinite(Date.parse(target.resetAt))) continue
+          const min = Number(target.minRemaining)
+          next.targets[key] = {
+            product: target.product,
+            label: typeof target.label === 'string' && target.label ? target.label : target.product,
+            windowLabel: target.windowLabel,
+            resetAt: target.resetAt,
+            minRemaining: Number.isFinite(min) ? Math.max(0, Math.min(100, min)) : 100,
+            provider: typeof target.provider === 'string' ? target.provider : '',
+            updatedAt: typeof target.updatedAt === 'number' ? target.updatedAt : 0,
+          }
+        }
+      }
+      next.notified = Array.isArray(parsed.notified) ? parsed.notified.filter(item => typeof item === 'string').slice(-RESET_NOTIFIED_MAX) : []
+      next.mode = ['off', 'low', 'all'].includes(parsed.mode) ? parsed.mode : 'all'
+      next.lang = parsed.lang === 'zh' || parsed.lang === 'en' ? parsed.lang : null
+      return next
+    }
+
+    function createResetMonitor(ctx) {
+      const doc = typeof document !== 'undefined' ? document : null
+      const nav = typeof navigator !== 'undefined' ? navigator : null
+      let storage = null
+      try { storage = typeof localStorage !== 'undefined' ? localStorage : null } catch { storage = null }
+      let state = (() => {
+        try {
+          const raw = storage && typeof storage.getItem === 'function' ? storage.getItem(RESET_WATCH_KEY) : null
+          return raw ? normalizeWatchState(JSON.parse(raw)) : emptyWatchState()
+        } catch { return emptyWatchState() }
+      })()
+      const persist = () => {
+        try { if (storage && typeof storage.setItem === 'function') storage.setItem(RESET_WATCH_KEY, JSON.stringify(state)) } catch { /* localStorage 不可用时仅保留内存状态 */ }
+      }
+      let disposed = false
+      let timer = null
+      let toastRoot = null
+      const toastEntries = new Map()
+
+      const currentLang = () => state.lang === 'zh' || state.lang === 'en' ? state.lang : resolveLang(null, doc, nav)
+
+      /** 记录 / 更新已订阅窗口跟踪项；也同步最近一次 mode（notifyOnReset）与 lang（非火山响应只更新两者）。 */
+      const observe = payload => {
+        if (!payload || typeof payload !== 'object') return
+        let dirty = false
+        const cfg = payload.config ?? {}
+        if ((cfg.notifyOnReset === 'off' || cfg.notifyOnReset === 'low' || cfg.notifyOnReset === 'all') && state.mode !== cfg.notifyOnReset) {
+          state.mode = cfg.notifyOnReset
+          dirty = true
+        }
+        const lang = resolveLang(payload, doc, nav)
+        if ((lang === 'zh' || lang === 'en') && state.lang !== lang) { state.lang = lang; dirty = true }
+        if (payload.ok !== true || payload.route?.volcengine !== true) { if (dirty) persist(); return }
+        const provider = typeof payload.route?.provider === 'string' ? payload.route.provider : ''
+        const now = Date.now()
+        const plans = []
+        if (Array.isArray(payload.items)) plans.push(...payload.items)
+        if (cfg.showOtherPlans === true && Array.isArray(payload.otherPlans)) plans.push(...payload.otherPlans)
+        for (const item of plans) {
+          if (!item || item.error || item.subscribed === false) continue
+          for (const window of Array.isArray(item.windows) ? item.windows : []) {
+            if (!window || !RESET_WATCH_WINDOWS.includes(window.label)) continue
+            if (typeof window.resetAt !== 'string' || !Number.isFinite(Date.parse(window.resetAt))) continue
+            const remaining = remainingPercentOf(window)
+            if (remaining == null) continue
+            const key = `${item.product}:${window.label}`
+            const old = state.targets[key]
+            const samePeriod = Boolean(old) && old.resetAt === window.resetAt
+            const oldMin = samePeriod && Number.isFinite(Number(old.minRemaining)) ? Number(old.minRemaining) : remaining
+            state.targets[key] = {
+              product: item.product,
+              label: typeof item.label === 'string' && item.label ? item.label : item.product,
+              windowLabel: window.label,
+              resetAt: window.resetAt,
+              minRemaining: samePeriod ? Math.min(oldMin, remaining) : remaining,
+              provider,
+              updatedAt: now,
+            }
+            dirty = true
+          }
+        }
+        if (dirty) persist()
+      }
+
+      const domNode = (tag, className, text) => {
+        const node = doc.createElement(tag)
+        if (className) node.setAttribute('class', className)
+        if (text !== undefined && text !== null) node.textContent = text
+        return node
+      }
+      const dismissToast = () => {
+        if (toastRoot && toastRoot.parentNode) toastRoot.parentNode.removeChild(toastRoot)
+        toastRoot = null
+        toastEntries.clear()
+      }
+      const toastLineText = (entry, L) => entry.refreshed && entry.remaining != null
+        ? L.toastRefreshed(entry.label, entry.windowLabel, fmtPercent(entry.remaining))
+        : L.toastReached(entry.label, entry.windowLabel)
+      /** 常驻应用内浮窗：同一根节点合并旧 / 新条目，不自动消失，仅手动关闭按钮（知道了 / ×）才移除。 */
+      const renderToast = () => {
+        if (disposed || !doc || !doc.body) return
+        if (!toastEntries.size) { dismissToast(); return }
+        ensureStyle()
+        const L = I18N[currentLang()]
+        if (!toastRoot || !toastRoot.parentNode) {
+          toastRoot = domNode('div', 'arku-toast')
+          toastRoot.setAttribute('role', 'status')
+          toastRoot.setAttribute('aria-live', 'polite')
+        }
+        // 重建内容：只用 createElement + textContent（不写入 HTML 字符串）；沿用同一根节点避免多张浮窗重叠
+        toastRoot.textContent = ''
+        const icon = domNode('span', 'arku-toast-icon')
+        icon.appendChild(createGaugeIconElement(doc))
+        const body = domNode('div', 'arku-toast-body')
+        body.appendChild(domNode('div', 'arku-toast-title', L.toastTitle))
+        const list = domNode('div', 'arku-toast-list')
+        for (const entry of toastEntries.values()) list.appendChild(domNode('div', 'arku-toast-line', toastLineText(entry, L)))
+        body.appendChild(list)
+        const dismissButton = domNode('button', 'arku-toast-dismiss', L.gotIt)
+        dismissButton.setAttribute('type', 'button')
+        dismissButton.addEventListener('click', dismissToast)
+        body.appendChild(dismissButton)
+        const closeButton = domNode('button', 'arku-toast-close', '×')
+        closeButton.setAttribute('type', 'button')
+        closeButton.setAttribute('aria-label', L.closeToast)
+        closeButton.addEventListener('click', dismissToast)
+        toastRoot.appendChild(icon)
+        toastRoot.appendChild(body)
+        toastRoot.appendChild(closeButton)
+        if (!toastRoot.parentNode) doc.body.appendChild(toastRoot)
+      }
+      /** 后台系统通知补位：仅 hidden + 已 granted 时尝试；绝不主动 requestPermission，异常静默。 */
+      const notifySystem = entries => {
+        try {
+          if (!doc || doc.hidden !== true) return
+          if (typeof Notification === 'undefined' || Notification.permission !== 'granted') return
+          const L = I18N[currentLang()]
+          const body = entries.map(entry => toastLineText(entry, L)).join('\n')
+          new Notification(L.toastTitle, { body, tag: 'arku-reset-watch' })
+        } catch { /* 系统通知失败不影响应用内浮窗 */ }
+      }
+      const presentDue = resolved => {
+        if (disposed) return
+        const freshEntries = []
+        for (const item of resolved) {
+          const entry = { label: item.label, windowLabel: item.windowLabel, refreshed: Boolean(item.fresh), remaining: item.fresh ? item.fresh.remaining : null }
+          toastEntries.set(item.key, entry)
+          freshEntries.push(entry)
+        }
+        renderToast()
+        notifySystem(freshEntries)
+      }
+      const validateProvider = async provider => {
+        if (!provider) return null
+        try {
+          const response = await fetch('/api/ark-plan-usage?refresh=1&provider=' + encodeURIComponent(provider), { headers: { accept: 'application/json' }, cache: 'no-store' })
+          return await response.json()
+        } catch { return null }
+      }
+      const freshWindowsFrom = payload => {
+        const map = new Map()
+        if (!payload || payload.ok !== true || payload.route?.volcengine !== true) return map
+        const plans = []
+        if (Array.isArray(payload.items)) plans.push(...payload.items)
+        if (Array.isArray(payload.otherPlans)) plans.push(...payload.otherPlans)
+        for (const item of plans) {
+          if (!item || item.error || item.subscribed === false || !Array.isArray(item.windows)) continue
+          for (const window of item.windows) {
+            if (!window || !RESET_WATCH_WINDOWS.includes(window.label)) continue
+            const remaining = remainingPercentOf(window)
+            if (remaining == null) continue
+            map.set(`${item.product}:${window.label}`, { remaining, resetAt: typeof window.resetAt === 'string' ? window.resetAt : null })
+          }
+        }
+        return map
+      }
+      /** 到点一次性只读校验：同一 tick 每个 provider 至多 1 次独立后台 fetch（绝不触碰组件 state / loadSeqRef）。 */
+      const resolveDue = async due => {
+        const providers = [...new Set(due.map(target => typeof target.provider === 'string' ? target.provider : '').filter(Boolean))]
+        const responses = new Map()
+        await Promise.all(providers.map(async provider => { responses.set(provider, await validateProvider(provider)) }))
+        for (const payload of responses.values()) { if (payload && payload.ok === true) observe(payload) }
+        const resolved = due.map(target => {
+          const payload = responses.get(target.provider) ?? null
+          const fresh = payload ? (freshWindowsFrom(payload).get(`${target.product}:${target.windowLabel}`) ?? null) : null
+          if (fresh) {
+            state.targets[`${target.product}:${target.windowLabel}`] = {
+              product: target.product, label: target.label, windowLabel: target.windowLabel,
+              resetAt: fresh.resetAt || target.resetAt, minRemaining: fresh.remaining, provider: target.provider, updatedAt: Date.now(),
+            }
+          }
+          return { ...target, fresh }
+        })
+        persist()
+        return resolved
+      }
+      const check = () => {
+        if (disposed) return
+        const now = Date.now()
+        let changed = false
+        const due = []
+        for (const [key, target] of Object.entries(state.targets)) {
+          const resetMs = Date.parse(target.resetAt)
+          if (!Number.isFinite(resetMs)) { delete state.targets[key]; changed = true; continue }
+          if (now - resetMs > RESET_STALE_MS) { delete state.targets[key]; changed = true; continue } // >24h 陈旧记录静默清理，不弹窗
+          if (now < resetMs + RESET_GRACE_MS) continue
+          const notifiedKey = `${target.product}:${target.windowLabel}:${target.resetAt}`
+          if (state.notified.includes(notifiedKey)) continue
+          const mode = state.mode === 'off' || state.mode === 'low' || state.mode === 'all' ? state.mode : 'all'
+          if (mode === 'off') continue
+          const minRemaining = Number(target.minRemaining)
+          if (mode === 'low' && !(minRemaining <= 20)) continue
+          if (mode === 'all' && !(minRemaining < 100)) continue
+          // 命中后立即写入 notified 并落盘（上限 64 条），防并发 tick / 多窗口重复弹
+          state.notified.push(notifiedKey)
+          if (state.notified.length > RESET_NOTIFIED_MAX) state.notified = state.notified.slice(-RESET_NOTIFIED_MAX)
+          changed = true
+          due.push({ ...target, key: notifiedKey })
+        }
+        if (changed) persist()
+        if (!due.length) return
+        void resolveDue(due).then(presentDue).catch(() => {
+          // 极端失败也优雅降级为「到重置时间」提示，不抛未捕获异常
+          presentDue(due.map(target => ({ ...target, fresh: null })))
+        })
+      }
+      const onVisibility = () => {
+        if (disposed) return
+        if (doc && doc.hidden === true) return
+        check()
+      }
+      if (doc && typeof doc.addEventListener === 'function') doc.addEventListener('visibilitychange', onVisibility)
+      if (typeof setInterval === 'function') timer = setInterval(check, 30000)
+      const dispose = () => {
+        if (disposed) return
+        disposed = true
+        try { clearInterval(timer) } catch { /* ignore */ }
+        if (doc && typeof doc.removeEventListener === 'function') doc.removeEventListener('visibilitychange', onVisibility)
+        dismissToast()
+      }
+      try { if (typeof ctx?.on === 'function') ctx.on('dispose', dispose) } catch { /* ignore */ }
+      return { observe, check, dispose }
+    }
+
+    function ArkUsageEntry(ctx, monitor) {
       /** ownerProps 注入的会话投影读取器；缺省时安全降级。 */
       return function ArkPlanUsageEntry(props) {
         const useProjection = typeof props?.useProjection === 'function' ? props.useProjection : null
@@ -805,6 +1111,7 @@ window.__ModuleLoader__.load({
             const response = await fetch('/api/ark-plan-usage' + (params.size ? `?${params}` : ''), { headers: { accept: 'application/json' }, cache: 'no-store' })
             const payload = await response.json()
             if (seq !== loadSeqRef.current) return false
+            monitor?.observe?.(payload) // 记录重置跟踪项 / 同步 mode 与 lang；非火山响应只同步 config
             setState({ payload, error: null })
             return payload?.ok !== false // 仅真正成功（含业务状态 ok）才算成功，用于手动刷新防抖
           } catch (error) {
@@ -1119,9 +1426,11 @@ window.__ModuleLoader__.load({
       // 保存 / 清除时经 resolveCredentialService 同时探测两代键名；都缺失时给出双语 notice。
       inject: ['slots', 'remote'],
       apply(ctx) {
+        // 插件级单例：先于 slot 注册启动；独立于组件挂载与 isVolc，等待刷新期间仅本地时钟比对
+        const monitor = createResetMonitor(ctx)
         ctx.slots.inject('conversation.composer.dock', () => ctx.slots.register(
           { name: 'conversation.composer.dock', id: 'ark-plan-usage', order: 10, label: '火山方舟助手' },
-          ArkUsageEntry(ctx),
+          ArkUsageEntry(ctx, monitor),
         ))
       },
     }

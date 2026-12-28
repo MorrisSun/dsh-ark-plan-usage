@@ -261,7 +261,6 @@ test('v1.4.0 文档与配置同步：CHANGELOG 无 BOM、v1.3.1 测试数修正�
   assert.ok(changelog.includes('测试 101 → 105 项。'), 'v1.3.1 的测试数应修正为 105 项')
   assert.ok(!changelog.includes('测试 101 → 104 项'))
   assert.ok(changelog.includes('测试 105 → 117 项'))
-  assert.equal(pkg.version, '1.4.0')
   const source = read('index.js')
   assert.match(source, /showOtherPlans: z\.boolean\(\)\.default\(false\)\.volatile\(\)/)
   assert.match(source, /otherPlans/)
@@ -274,4 +273,32 @@ test('v1.4.0 文档与配置同步：CHANGELOG 无 BOM、v1.3.1 测试数修正�
     assert.ok(text.includes('console.volcengine.com/ark'), `${file} 应记录方舟控制台链接`)
     assert.ok(text.includes('console.volcengine.com/iam/usermanagement/user'), `${file} 应记录 IAM 控制台链接`)
   }
+})
+
+test('v1.5.0 文档与配置同步：notifyOnReset 进入 Config / cordis.patch.yml / 中英 README / CHANGELOG；跨模型提醒与诊断说明齐全', () => {
+  assert.equal(pkg.version, '1.5.0')
+  const market = JSON.parse(read('market/index.json'))
+  assert.equal(market.plugins[0].versions[0].version, '1.5.0')
+  assert.equal(market.plugins[0].versions[0].engines.dsh, pkg.engines.dsh)
+  const source = read('index.js')
+  assert.match(source, /notifyOnReset: z\.string\(\)\.default\('all'\)\.volatile\(\)/)
+  assert.match(source, /notifyOnReset: \['off', 'low', 'all'\]\.includes/)
+  // 非火山短路分支也在 config 透传最新配置（仍不读凭据、不发上游请求）
+  assert.match(source, /if \(!route\.volcengine\) \{[\s\S]{0,400}config: publicConfig/)
+  assert.match(read('cordis.patch.yml'), /^\s+notifyOnReset: all$/m)
+  for (const file of ['README.md', 'README.en.md']) {
+    const text = read(file)
+    assert.ok(text.includes('notifyOnReset'), `${file} 应记录 notifyOnReset 配置`)
+    assert.ok(text.includes('arku:reset-watch:v1'), `${file} 应说明本地持久化 key`)
+    assert.ok(text.includes('Volcengine Ark quota refreshed') || text.includes('火山方舟额度已刷新'), `${file} 应说明浮窗标题`)
+    assert.ok(text.includes('Notification'), `${file} 应说明后台系统通知边界`)
+  }
+  const changelog = read('CHANGELOG.md')
+  assert.ok(changelog.includes('## [1.5.0] - 2026-12-28'))
+  assert.ok(changelog.includes('测试 117 → 126 项'))
+  assert.ok(!changelog.includes('\uFEFF'), 'CHANGELOG 不应含 BOM')
+  const client = read('client.js')
+  assert.match(client, /const RESET_WATCH_KEY = 'arku:reset-watch:v1'/)
+  assert.ok(client.includes('arku-toast'))
+  assert.ok(!client.includes('innerHTML'), '浮窗 DOM 渲染不得使用 innerHTML')
 })

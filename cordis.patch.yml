@@ -13,3 +13,4 @@
         requestTimeoutMs: 15000
         lowBalanceWarn: 20
         locale: auto
+        notifyOnReset: all

@@ -4,6 +4,22 @@
 
 （暂无）
 
+## [1.5.0] - 2026-12-28
+
+### Added
+- 跨模型「额度刷新」常驻提醒：新增 `notifyOnReset` 配置（`z.string().default('all').volatile()`；读取时规范化为 `'off' | 'low' | 'all'`，非法值回退 `'all'`；同步 `cordis.patch.yml: notifyOnReset: all`）。`/api/ark-plan-usage` 的正常响应、`MISSING_CREDENTIALS` 响应与**非火山短路分支**均透传 `config: { lowBalanceWarn, locale, showOtherPlans, notifyOnReset }`；非火山分支仍不读凭据、不发任何上游请求。
+- 插件级单例重置监控器：`apply(ctx)` 顶层创建（不依赖 `conversation.composer.dock` 是否挂载、不依赖 `isVolc`），并通过 `ctx.on('dispose')` 在卸载时清理定时器、`visibilitychange` 监听与浮窗 DOM。
+- 本地持久化跟踪：`localStorage` key `arku:reset-watch:v1`（全部存取包裹 `try/catch`，不可用时降级为内存状态）；每个已订阅窗口（`5h` / `weekly` / `monthly`，忽略 `daily`）记录 `{ product, label, windowLabel, resetAt, minRemaining, provider, updatedAt }`——同一 `resetAt` 周期取 `Math.min(oldMinRemaining, currentRemaining)`，`resetAt` 变更时重置为当前余量；同步保存最近 `mode`（`notifyOnReset`）与 `lang`（`zh` / `en`），重启后直接进入非火山对话也能沿用。
+- 零轮询本地时钟检测：每 30 秒纯本地比对，并监听 `visibilitychange` 切回前台立即检查；等待期间零网络请求。`resetAt + 5s` 容差判定触发：`off` 不提醒；`low` 仅当 `minRemaining <= 20`（含耗尽 `0`）；`all` 仅当 `minRemaining < 100`（跳过完全未动用的 `100%` 窗口）；命中即写入 `notified`（键 `${product}:${windowLabel}:${resetAt}`，上限保留最近 64 条）并落盘；超过 24 小时的陈旧目标静默删除、不弹窗。
+- 到点一次性只读校验：同一 tick 多个窗口同刻跨点时按 `provider` 合并，至多发起 1 次独立后台 `fetch('/api/ark-plan-usage?refresh=1&provider=…')`（`cache: 'no-store'`，绝不干扰 `ArkPlanUsageEntry` 的 `state` / `loadSeqRef`）；成功时回写新周期 `resetAt` / `minRemaining` 并显示「… 额度已刷新 · 当前剩 N%」，失败 / 离线 / 无凭据优雅降级为「… 额度已到重置时间」仍弹出提醒；同一时刻多窗口合并于同一张浮窗。
+- 常驻应用内浮窗：直接挂载 `document.body`（`position: fixed; right: 16px; bottom: 16px; z-index: 1200; max-width: 340px`），复用 `ensureStyle()` 注入 `.arku-toast*` 样式（`--dsw-alias-bg-l2`、`--dsw-alias-border-l2`、`--dsw-alias-shadow-md`、`--dsw-alias-label-primary/secondary`、`--dsw-alias-state-business-primary`）；仅用 `createElement` / `createElementNS` + `textContent`（无 `innerHTML`）；含 `GaugeIcon`、双语标题（火山方舟额度已刷新 / Volcengine Ark quota refreshed）、逐行明细、「知道了 / Got it」与右上角 ×，不自动消失，旧浮窗未关闭时新条目合并进同一节点。
+- 后台系统通知补位：仅在 `document.hidden === true` 且 `Notification.permission === 'granted'` 时尝试 `new Notification(title, { body, tag })`，全程 `try/catch` 静默容错；绝不主动调用 `Notification.requestPermission()`。
+- 诊断文本：`config:` 行补入 `showOtherPlans` 与 `notifyOnReset`；`host:` 行补入 `dshVersion`（缺失输出 `none`）；仍严格保持白名单脱敏字段。
+- 测试 117 → 126 项：Host 覆盖 `notifyOnReset` 默认值 / 非法值规范化 / 正常、`MISSING_CREDENTIALS`、非火山短路三路透传（非火山零上游请求、不读凭据）；Client 覆盖跨模型记录→切非火山（pill 隐藏、等待期零轮询）→跨点一次性校验→常驻浮窗（中英）→手动关闭、三档策略（含 0 与 100% 跳过）、5h/weekly/monthly 全覆盖与同刻合并、旧浮窗追加同一根节点、校验失败降级、持久化去重（含重启）/ 24h 清理 / 64 条上限、后台通知（hidden / granted / 异常 / 中英）、`ctx.on('dispose')` 清理、未挂载 dock 沿用持久化 mode/lang、localStorage 抛错降级、诊断新字段；Release 校验版本 / 市场索引 / Config / cordis.patch.yml / 中英 README / CHANGELOG 同步。
+
+### Changed
+- `README.md` / `README.en.md` 同步新增 `notifyOnReset` 配置项与跨模型重置提醒说明；`package.json` / `market/index.json` 升至 1.5.0；`cordis.patch.yml` 与 `Config` 键一致性校验通过。
+
 ## [1.4.0] - 2026-12-28
 
 ### Added

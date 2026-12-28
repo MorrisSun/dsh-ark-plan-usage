@@ -780,3 +780,48 @@ test('showOtherPlans=true：paygo 路由附查 cfg.products；未订阅 / 无窗
     globalThis.fetch = originalFetch
   }
 })
+
+test('notifyOnReset：默认 all、非法值回退 all；火山正常 / MISSING_CREDENTIALS / 非火山短路分支均透传最新 config', async () => {
+  const mock = createFetchMock()
+  const originalFetch = globalThis.fetch
+  globalThis.fetch = mock.fetch
+  try {
+    const env = { ARK_ACCESS_KEY_ID: 'AKLTaaaaaaaa1234', ARK_ACCESS_KEY_SECRET: 'sk-1' }
+    const harness = createHarness({ officialAccessMode: 'agent-plan', env })
+    const { resource } = await applyOnce(harness)
+    let payload = (await getPayload(harness, resource, { refresh: true })).payload
+    assert.equal(payload.config.notifyOnReset, 'all')
+    assert.equal(payload.config.showOtherPlans, false)
+    harness.config.notifyOnReset = 'low'
+    payload = (await getPayload(harness, resource, { refresh: true })).payload
+    assert.equal(payload.config.notifyOnReset, 'low')
+    harness.config.notifyOnReset = 'not-a-mode'
+    payload = (await getPayload(harness, resource, { refresh: true })).payload
+    assert.equal(payload.config.notifyOnReset, 'all', '非法值应规范化为 all')
+    // 非火山短路：透传最新 config；不读凭据（resolve 抛错也不调用）、不发任何上游请求
+    const before = mock.calls.length
+    const nonVolcHarness = createHarness({ env, credentialStore: { resolve: () => { throw new Error('credentials must not be read on non-Volc route') } } })
+    nonVolcHarness.config.notifyOnReset = 'low'
+    nonVolcHarness.config.showOtherPlans = true
+    const nonVolc = (await getPayload(nonVolcHarness, (await applyOnce(nonVolcHarness)).resource, { provider: 'deepseek-account', refresh: true })).payload
+    assert.equal(nonVolc.ok, true)
+    assert.equal(nonVolc.route.volcengine, false)
+    assert.deepEqual(nonVolc.items, [])
+    assert.equal(nonVolc.config.notifyOnReset, 'low')
+    assert.equal(nonVolc.config.showOtherPlans, true)
+    assert.equal(nonVolc.config.lowBalanceWarn, 20)
+    assert.equal(nonVolc.config.locale, 'auto')
+    assert.equal(mock.calls.length, before, '非火山分支不得发起任何上游请求')
+    // 未配置凭据分支同样透传 notifyOnReset / showOtherPlans 等
+    const noCred = createHarness({ env: {} })
+    noCred.config.notifyOnReset = 'off'
+    const missing = (await getPayload(noCred, (await applyOnce(noCred)).resource)).payload
+    assert.equal(missing.code, 'MISSING_CREDENTIALS')
+    assert.equal(missing.config.notifyOnReset, 'off')
+    assert.equal(missing.config.showOtherPlans, false)
+    assert.equal(missing.config.lowBalanceWarn, 20)
+    assert.equal(missing.config.locale, 'auto')
+  } finally {
+    globalThis.fetch = originalFetch
+  }
+})

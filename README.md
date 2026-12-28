@@ -31,6 +31,7 @@ DeepSeek Harness **非官方**轻量插件：在火山方舟模型下，于输�
 - **脱敏诊断一键复制**：设置面板「测试连接」旁的「复制诊断」生成可直接粘贴进 GitHub Bug Report 的精简文本（插件版本、界面语言、路由、掩码账号与来源、`lowBalanceWarn` / `locale`、测试连接结构化状态、当前错误码）；绝不含 AK/SK、原始错误 message 或日志。
 - **保存前防呆**：拦截 `ark-` 开头的方舟推理 API Key（它不能查询额度 / 余额），不写入凭据库并给出中英提示。
 - **仅火山方舟模型显示**：切到 DeepSeek 等其他模型自动隐藏（固定行为，无开关）。
+- **跨模型额度刷新提醒**：独立于底栏的插件级监控器记住各套餐窗口的重置时间与本周期最低剩余；跨过 `resetAt + 5s` 后在右下角弹出常驻浮窗（「火山方舟额度已刷新」，附最新余量或降级文案），提供 `notifyOnReset: all / low / off` 三档策略；等待期间只做本地时钟比对、零网络请求，非火山模型下 pill 仍完全不渲染。
 - **只读、最小权限**：只调用火山引擎 OpenAPI 只读查询接口；不修改任何云端资源、不注册模型路由、不向 LLM 注入工具。
 - 零第三方运行时依赖、纯 ESM JS、无构建 / 安装脚本。
 
@@ -158,6 +159,8 @@ dsh plugin --profile <profile> add ./dsh-ark-plan-usage-<版本>.tgz
 - Agent Plan（绝对用量）与 Coding Plan（按百分比归一化为 `%/h`）均支持配速；无 `resetAt` 时不预警。
 </details>
 
+- **跨模型额度刷新提醒（`notifyOnReset`）**：监控器为插件级单例，不依赖底栏是否挂载或当前模型。收到火山模型有效响应（开启 `showOtherPlans` 时含 `otherPlans`）后，把每个已订阅窗口（`5h` / `weekly` / `monthly`，忽略 `daily`）的 `resetAt` 与本周期最低剩余记录到 `localStorage`（key `arku:reset-watch:v1`，不可用时降级内存状态），并保存最近策略与语言；切换到 DeepSeek 等非火山模型后 pill 仍完全不渲染，等待期间每 30 秒仅做本地时钟比对（`visibilitychange` 回前台立即检查），**零网络请求**。跨过 `resetAt + 5s` 后按 `provider` 合并发起至多 1 次 `refresh=1` 只读校验：成功回写新周期并显示「Agent Plan 5h 额度已刷新 · 当前剩 100%」；失败 / 离线 / 无凭据降级为「Agent Plan 5h 额度已到重置时间」仍提醒。策略：`off` 不提醒；`low` 仅最低剩余 `≤ 20%`（含耗尽 0）提醒；`all` 仅本周期实际有消耗（`< 100%`）提醒。同一 `product:window:resetAt` 持久化去重（保留最近 64 条），超过 24h 的陈旧目标静默清理。浮窗挂载页面右下角（`z-index: 1200`、仅 `createElement` + `textContent`），**常驻不自动消失**，含 `GaugeIcon`、标题、明细行、「知道了」与 ×；多个窗口同刻刷新或后续新到期窗口合并进同一张浮窗，仅手动关闭才移除。仅当页面隐藏且系统通知已授权时尝试 `new Notification`（不主动请求通知权限）。提醒跟踪状态仅存本机 `localStorage`，不含 AK/SK 或账号数据。
+
 ## 配置（Config）
 
 在插件管理器的插件配置中修改；默认值适用于大多数用户。
@@ -173,6 +176,7 @@ dsh plugin --profile <profile> add ./dsh-ark-plan-usage-<版本>.tgz
 | `requestTimeoutMs` | `15000` | 单次控制面请求超时毫秒（1000–60000） |
 | `lowBalanceWarn` | `20` | 可用余额低于该值时 pill 变黄（仅 `CNY` 或未返回 `currency` 时生效；`0` 关闭） |
 | `locale` | `auto` | 界面语言：`auto`（跟随宿主）/ `zh` / `en` |
+| `notifyOnReset` | `all` | 额度刷新到点提醒策略：`all`（本周期实际有消耗 `< 100%` 的窗口）/ `low`（仅最低剩余 `≤ 20%`，含耗尽 0）/ `off`（关闭）；非法值回退 `all` |
 | `snapshotFile` | 空（默认 `~/.dsh/ark-plan-usage/pace-snapshots.json`） | 配速快照文件路径 |
 
 ## 隐私与安全（Privacy & security）
