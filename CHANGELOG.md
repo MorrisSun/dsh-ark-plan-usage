@@ -4,6 +4,16 @@
 
 （暂无）
 
+## [1.5.3] - 2026-12-31
+
+### Fixed
+- 彻底修复「额度全部刷新后仍显示红字」，三处协同：
+  - 余额红字语义（`reduceL1`）：真实欠费（`arrearsBalance > 0`）或负余额（`availableBalance < 0`）在任何模式一律红；可用余额 `= 0` 且未欠费时，仅纯按量路由（`route.mode === 'paygo'`）或当前没有任何已订阅套餐窗口才红 —— 订阅套餐（Agent / Coding Plan）下现金余额 ¥0.00 是常态，套餐额度恢复后底栏不再长期残留红字；`lowBalanceWarn` 黄态仅在余额真正 `> 0` 且低于阈值时提示，订阅套餐 `¥0`（未欠费）不再触发黄 / 红常驻。
+  - 跨点自动补刷不再锁死：`resetAt` 跨过当前时间后若 `load(true)` 仍返回同一旧周期（火山侧延迟滚动 / 请求失败 / 返回 stale），同一重置点按 30s tick 最多自动重试 3 次（记录 `{ resetAt, attempts }`），一旦 `resetAt` 真正更新为新周期（crossed 消失或变化）即自动解除，不再出现「文案已显示已刷新但底栏残留旧红字 / 旧百分比」。
+  - 重置监控器校验成功即同步底栏：`createResetMonitor` 新增 `subscribe(fn)` 订阅（返回退订函数）；`resolveDue` 拿到有效且非 stale 的真实新周期 payload 时，立即通知挂载中的同 provider 底栏组件同步 `state`（仅当 `payload.route?.provider === providerId` 时生效，不破坏非火山路由隔离），pill 即时退出红字，无需等待 5 分钟轮询。
+- DSH 0.4.0-rc.2 实测适配：本机安装已升级至 `@deepseek-ai/dsh` 0.4.0-rc.2（桌面端同为 0.4.0-rc.2），逐项核验宿主契约全部未变 —— Host 侧 `configEditor.configuration()`、`entry.fiber.effectiveConfig`、`credentialRef` / `credentials.resolve`、`launchEnvironmentOf(ctx).get(name) → { value, source }`、schemastery 3.21.0 `.default().volatile()`、`webServer.register`；Client 侧 `window.__ModuleLoader__.load`、react / react-dom 共享表、`ctx.slots.inject/register` 与 `conversation.composer.dock`、`remote:credentials`、`useProjection('modelSelection' | 'tokenUsage')`、`--dsw-*` / `--dsh-*` CSS 变量。宿主引擎校验使用 `semver.satisfies(..., { includePrerelease: true })`，现区间 `>=0.3.0-rc.4 <0.5.0-0` 已覆盖 0.4.0-rc.2，无需放宽上限。官方 `dsh-volcengine-plugin` 仍为 0.8.6：`accessMode` 仍为 `paygo` / `agent-plan` / `coding-plan` 三值、provider 仍为 `volcengine`、`engines.dsh = '*'`，且仍未原生提供额度 / 余额底栏。
+- 测试 135 → 140 项：新增订阅套餐 `¥0` 语义（额度已恢复不标红不标黄 / paygo 仍红 / 无已订阅窗口仍红 / 欠费与负余额一律红）、跨点补刷 3 次重试上限与解锁、监控器同步底栏与 provider 过滤共 4 项回归，外加 v1.5.3 发布同步校验；多币种测试的 `≤ 0` 断言同步为新语义（订阅套餐 `$0` 未欠费不标红，paygo `$0` 仍红）。
+
 ## [1.5.2] - 2026-12-28
 
 ### Fixed

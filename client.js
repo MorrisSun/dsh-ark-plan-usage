@@ -470,16 +470,21 @@ window.__ModuleLoader__.load({
       else if (l1Segments.length > (tag ? 1 : 0)) summaryShort = l1Segments.filter(segment => !segment.className).map(segment => segment.text).join(' · ')
       else if (payload?.fetchedAt) summaryShort = L.noData
       if (tightest?.window.pace?.exhaustsBeforeReset && tone !== 'error') tone = 'warn'
-      // 余额语义：欠费（独立于 availableBalance）或可用 ≤0 → 红；低于 lowBalanceWarn 阈值 → 黄（非 error 态）
+      // 余额语义：真实欠费（arrearsBalance > 0）或负余额（availableBalance < 0）在任何模式下一律红。
+      // 可用为 0 且未欠费：仅纯按量路由（route.mode === 'paygo'）或当前没有任何已订阅套餐窗口才红 ——
+      // 订阅套餐（Agent / Coding Plan）下现金余额 ¥0.00 是常态，套餐额度恢复后不得让底栏长期残留红字。
       const lowBalanceWarn = Number(payload?.config?.lowBalanceWarn ?? 0)
       const availNum = balance && balance.availableBalance != null ? Number(balance.availableBalance) : NaN
       const hasArrears = balance ? Number(balance.arrearsBalance) > 0 : false
+      const hasSubscribedWindows = items.some(item => !item.error && item.subscribed !== false && Array.isArray(item.windows) && item.windows.length > 0)
+      const zeroIsPaygoError = Number.isFinite(availNum) && availNum === 0 && (route?.mode === 'paygo' || !hasSubscribedWindows)
       // 多币种：黄态阈值默认按人民币口径（CNY 或未返回 currency）；USD / JPY / HKD 等外币账户不套用 CNY 数值阈值。
-      if (hasArrears || (Number.isFinite(availNum) && availNum <= 0)) tone = 'error'
+      if (hasArrears || (Number.isFinite(availNum) && availNum < 0) || zeroIsPaygoError) tone = 'error'
       else {
+        // 黄态仅在余额真正 > 0 且低于阈值时提示；订阅套餐 ¥0.00（未欠费）不触发黄 / 红常驻。
         const currency = typeof balance?.currency === 'string' ? balance.currency.trim().toUpperCase() : ''
         const warnCurrencyOk = currency === '' || currency === 'CNY'
-        if (warnCurrencyOk && Number.isFinite(availNum) && lowBalanceWarn > 0 && availNum < lowBalanceWarn && tone !== 'error') tone = 'warn'
+        if (warnCurrencyOk && Number.isFinite(availNum) && availNum > 0 && lowBalanceWarn > 0 && availNum < lowBalanceWarn && tone !== 'error') tone = 'warn'
       }
       // 错误/未配置状态：保留路由标签并拼接状态文案，避免只显示孤立的 [tag]；
       // 正常状态没有额度/余额段时（如刚拿到路由但暂无数据）同样退回 summaryText。
@@ -865,6 +870,19 @@ window.__ModuleLoader__.load({
       let timer = null
       let toastRoot = null
       const toastEntries = new Map()
+      // 订阅最新已验证 payload：resolveDue 拿到真实新周期时，通知挂载中的同 provider 底栏组件立即同步，
+      // 使「已刷新」提示与 pill 状态一致（监控器绝不触碰组件的 load 时序，只推送已验证数据）。
+      const subscribers = new Set()
+      const subscribe = fn => {
+        if (typeof fn !== 'function') return () => {}
+        subscribers.add(fn)
+        return () => { subscribers.delete(fn) }
+      }
+      const notifySubscribers = payload => {
+        for (const fn of [...subscribers]) {
+          try { fn(payload) } catch { /* 单个订阅者异常不影响监控器 */ }
+        }
+      }
 
       const currentLang = () => state.lang === 'zh' || state.lang === 'en' ? state.lang : resolveLang(null, doc, nav)
 
@@ -1069,6 +1087,15 @@ window.__ModuleLoader__.load({
           }
           return { ...target, fresh }
         })
+        // 校验拿到真实新周期 → 把最新 payload 推给挂载中的同 provider 底栏组件（红字 / 旧百分比即时退出）。
+        const notifiedProviders = new Set()
+        for (const target of resolved) {
+          if (!target.fresh) continue
+          const provider = typeof target.provider === 'string' ? target.provider : ''
+          if (!provider || notifiedProviders.has(provider)) continue
+          const payload = responses.get(provider)
+          if (payload && payload.ok === true) { notifiedProviders.add(provider); notifySubscribers(payload) }
+        }
         return resolved
       }
       const check = () => {
@@ -1116,7 +1143,7 @@ window.__ModuleLoader__.load({
         dismissToast()
       }
       try { if (typeof ctx?.on === 'function') ctx.on('dispose', dispose) } catch { /* ignore */ }
-      return { observe, check, dispose }
+      return { observe, check, subscribe, dispose }
     }
 
     function ArkUsageEntry(ctx, monitor) {
@@ -1145,7 +1172,7 @@ window.__ModuleLoader__.load({
         const visibleRef = useRef(false)
         const stateRef = useRef(null)
         const refreshingRef = useRef(false)
-        const autoDoneResetRef = useRef(null)
+        const autoDoneResetRef = useRef(null) // { resetAt, attempts }：跨点补刷记录，同一重置点最多 3 次
         const rootRef = useRef(null)
         const panelRef = useRef(null)
         const anchorName = '--arku-stat-' + String(useId()).replace(/[^\w-]/g, '')
@@ -1179,16 +1206,33 @@ window.__ModuleLoader__.load({
           const ticker = setInterval(() => {
             if (!visibleRef.current || document.hidden) return
             setTick(value => value + 1)
-            // resetAt 跨过当前时间（+4s 时钟偏差容差）→ 自动补刷一次；同一重置点只触发一次
+            // resetAt 跨过当前时间（+4s 时钟偏差容差）→ 自动补刷。
+            // 火山侧周期滚动可能延迟数秒（或本次请求失败 / 返回旧快照）：同一重置点按 30s tick 最多自动
+            // 重试 3 次（记录 { resetAt, attempts }）；一旦 resetAt 真正更新为新周期（crossed 消失或变化）
+            // 即自动解除，避免「文案已显示已刷新但底栏残留旧红字 / 旧百分比」的锁死。
             const crossed = firstCrossedResetAt(stateRef.current?.payload)
-            if (crossed && !refreshingRef.current && autoDoneResetRef.current !== crossed) {
-              autoDoneResetRef.current = crossed
-              refreshingRef.current = true
-              load(true).finally(() => { refreshingRef.current = false })
+            if (!crossed) autoDoneResetRef.current = null
+            else if (!refreshingRef.current) {
+              const same = autoDoneResetRef.current?.resetAt === crossed ? autoDoneResetRef.current : { resetAt: crossed, attempts: 0 }
+              if (same.attempts < 3) {
+                autoDoneResetRef.current = { resetAt: crossed, attempts: same.attempts + 1 }
+                refreshingRef.current = true
+                load(true).finally(() => { refreshingRef.current = false })
+              }
             }
           }, 30000)
           return () => { clearInterval(timer); clearInterval(ticker) }
         }, [load])
+        // 重置监控器后台校验拿到真实新周期时直接同步最新 payload（仅 provider 匹配生效）：
+        // pill 立即退出红字 / 旧百分比，无需等待 5 分钟轮询；同时使仍在途的旧 load 失效。
+        useEffect(() => {
+          if (!monitor?.subscribe) return undefined
+          return monitor.subscribe(synced => {
+            if (!synced || synced.route?.provider !== providerId) return
+            loadSeqRef.current += 1
+            setState({ payload: synced, error: null })
+          })
+        }, [providerId])
         useEffect(() => { ensureStyle() }, [])
 
         useEffect(() => {

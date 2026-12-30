@@ -573,3 +573,34 @@ test('浮窗 Esc 关闭与窄屏防溢出：toastRoot keydown Escape 调用 dism
   assert.equal(toastsIn(harness).length, 0, '焦点在浮窗内按 Escape 应关闭浮窗')
   assert.equal(prevented, true)
 })
+
+test('监控器校验拿到新周期 payload：挂载中的同 provider 底栏立即同步退出红字；provider 不匹配不误同步', async () => {
+  const clock = { t: Date.parse('2026-12-28T12:00:00.000Z') }
+  const resetAt = new Date(clock.t - 30 * 1000).toISOString()
+  const freshResetAt = new Date(clock.t + 5 * 3600 * 1000).toISOString()
+  const staleWindow = makeWatchWindow('5h', { resetAt, remaining: 0 })
+  staleWindow.pace = { ...staleWindow.pace, depleted: true }
+  const stale = makeVolcPayload({ windows: [staleWindow], notifyOnReset: 'all' })
+  const fresh = makeVolcPayload({ windows: [makeWatchWindow('5h', { resetAt: freshResetAt, remaining: 100 })], notifyOnReset: 'all' })
+  // 校验返回真实新周期 → 底栏立即同步（不经 5 分钟轮询、不再残留旧红字）
+  const harness = mountClient({ fetchImpl: async url => ({ json: async () => url.includes('refresh=1') ? fresh : stale }), clock, storage: makeStorage() })
+  await harness.mount('volcengine')
+  assert.ok(harness.pill().className.includes('arku-pill--error'), harness.pill().className)
+  const before = harness.fetchCalls.length
+  harness.timers.find(timer => timer.ms === 30000).fn() // 监控器 check → validateProvider
+  await harness.settle()
+  assert.equal(harness.fetchCalls.length, before + 1, '监控器同一 tick 只发 1 次校验')
+  assert.ok(harness.fetchCalls.at(-1).includes('/api/ark-plan-usage?refresh=1&provider=volcengine'), harness.fetchCalls.at(-1))
+  assert.ok(!harness.pill().className.includes('arku-pill--error'), harness.pill().className)
+  assert.ok(harness.pill().text.includes('5h剩 100%'), harness.pill().text)
+  // 响应 provider 与当前路由不匹配 → 订阅过滤生效，不误同步（红字保持）
+  const mismatched = { ...fresh, route: { ...fresh.route, provider: 'another-provider' } }
+  const other = mountClient({ fetchImpl: async url => ({ json: async () => url.includes('refresh=1') ? mismatched : stale }), clock, storage: makeStorage() })
+  await other.mount('volcengine')
+  assert.ok(other.pill().className.includes('arku-pill--error'), other.pill().className)
+  const beforeOther = other.fetchCalls.length
+  other.timers.find(timer => timer.ms === 30000).fn()
+  await other.settle()
+  assert.ok(other.fetchCalls.length > beforeOther, '校验请求仍会发出')
+  assert.ok(other.pill().className.includes('arku-pill--error'), 'provider 不匹配不得同步 payload')
+})

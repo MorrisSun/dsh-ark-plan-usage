@@ -317,3 +317,43 @@ test('复制诊断补入 host 行：configSource 与 credService 来源（prop /
   // 旧 payload 无 host 字段时安全回退 configSource=none
   assert.ok((await copyVia('prop', { ...FULL_PAYLOAD, version: '1.5.0' })).includes('host: configSource=none, credService=prop, dshVersion=none'))
 })
+
+test('跨点补刷不锁死：旧周期（depleted）重试上限 3 次；周期真滚动后经监控器校验立即退出红字', async () => {
+  const clock = { t: Date.parse('2026-12-28T12:00:00.000Z') }
+  const oldResetAt = new Date(clock.t - 60 * 1000).toISOString()
+  const newResetAt = new Date(clock.t + 5 * 3600 * 1000).toISOString()
+  const oldWindow = { label: '5h', used: 2000, total: 2000, percent: 100, resetAt: oldResetAt, pace: { remainingPercent: 0, depleted: true, exhaustsBeforeReset: false, resetInMs: 0 } }
+  const newWindow = { label: '5h', used: 0, total: 2000, percent: 0, resetAt: newResetAt, pace: { remainingPercent: 100, depleted: false, exhaustsBeforeReset: false, resetInMs: 5 * 3600 * 1000 } }
+  const base = { ok: true, fetchedAt: NOW_ISO, route: ROUTE, account: { label: 'AKLT…1234', source: 'env' }, items: [{ product: 'agent-plan', label: 'Agent Plan', windows: [oldWindow] }], balance: { availableBalance: '64.20', currency: 'CNY' }, config: { lowBalanceWarn: 20, notifyOnReset: 'all' } }
+  const fresh = { ...base, items: [{ product: 'agent-plan', label: 'Agent Plan', windows: [newWindow] }] }
+  const impl = { stale: true } // true：refresh=1 仍返回旧周期（火山侧延迟滚动 / 旧快照）
+  let refreshCount = 0
+  const harness = mountClient({ fetchImpl: async url => ({ json: async () => {
+    if (url.includes('refresh=1')) refreshCount += 1
+    return impl.stale ? base : fresh
+  } }), clock })
+  await harness.mount('volcengine')
+  assert.ok(harness.pill().className.includes('arku-pill--error'), harness.pill().className)
+  const ticker = harness.timers.filter(timer => timer.ms === 30000).at(-1)
+  // 第 1-3 次 tick：旧周期仍未滚动 → 每次都自动补刷（30s 一次）
+  for (let attempt = 1; attempt <= 3; attempt++) {
+    const before = refreshCount
+    ticker.fn()
+    await harness.settle()
+    assert.equal(refreshCount, before + 1, `第 ${attempt} 次 tick 应自动补刷`)
+    assert.ok(harness.pill().className.includes('arku-pill--error'), `第 ${attempt} 次补刷返回旧周期时红字如实保留`)
+  }
+  // 第 4 次 tick：已达 3 次上限 → 不再重试（避免无限请求）
+  ticker.fn()
+  await harness.settle()
+  assert.equal(refreshCount, 3, '同一重置点最多自动重试 3 次')
+  // 火山侧真正滚动周期后：监控器 check 校验拿到新周期 → 底栏立即同步退出红字
+  impl.stale = false
+  const monitorTimer = harness.timers.find(timer => timer.ms === 30000)
+  const beforeMonitor = refreshCount
+  monitorTimer.fn()
+  await harness.settle()
+  assert.equal(refreshCount, beforeMonitor + 1, '监控器同一 tick 只发 1 次校验')
+  assert.ok(!harness.pill().className.includes('arku-pill--error'), harness.pill().className)
+  assert.ok(harness.pill().text.includes('5h剩 100%'), harness.pill().text)
+})

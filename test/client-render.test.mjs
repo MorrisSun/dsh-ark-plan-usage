@@ -290,9 +290,9 @@ test('sessionUsageView 可选字段容错：省略 cacheWriteTokens / cacheReadT
   assert.ok(!(await openText({ uncachedInputTokens: -5, outputTokens: 10 })).includes('本会话'))
 })
 
-test('多币种 lowBalanceWarn：非 CNY（USD / JPY）不误触发黄态，但欠费或 ≤0 仍红；CNY / 缺 currency 按阈值黄', async () => {
-  const mountWith = async balance => {
-    const payload = { ...FULL_PAYLOAD, balance }
+test('多币种 lowBalanceWarn：非 CNY（USD / JPY）不误触发黄态；欠费 / 负余额仍红；订阅套餐 ¥0 未欠费不标红；CNY / 缺 currency 按阈值黄', async () => {
+  const mountWith = async (balance, overrides = {}) => {
+    const payload = { ...FULL_PAYLOAD, balance, ...overrides }
     const harness = mountClient({ fetchImpl: fetchServing(payload) })
     await harness.mount('volcengine')
     return harness.pill()
@@ -308,9 +308,16 @@ test('多币种 lowBalanceWarn：非 CNY（USD / JPY）不误触发黄态，但�
   // 外币欠费 → 红
   const usdArrears = await mountWith({ availableBalance: '64.20', arrearsBalance: '10.00', currency: 'USD' })
   assert.ok(usdArrears.className.includes('arku-pill--error'), usdArrears.className)
-  // 外币可用 ≤ 0 → 红
+  // v1.5.3：订阅套餐（FULL_PAYLOAD 含已订阅窗口）下外币 $0 未欠费 → 不标红（仅 paygo / 无窗口时 ¥0 才红）
   const usdZero = await mountWith({ availableBalance: '0', currency: 'USD' })
-  assert.ok(usdZero.className.includes('arku-pill--error'), usdZero.className)
+  assert.ok(!usdZero.className.includes('arku-pill--error'), usdZero.className)
+  assert.ok(!usdZero.className.includes('arku-pill--warn'), usdZero.className)
+  // 纯按量路由（无套餐窗口）下 $0 → 仍红
+  const paygoZero = await mountWith({ availableBalance: '0', currency: 'USD' }, { route: { ...ROUTE, mode: 'paygo', tag: 'PayGo' }, items: [] })
+  assert.ok(paygoZero.className.includes('arku-pill--error'), paygoZero.className)
+  // 负余额（订阅套餐路由）→ 仍红
+  const usdNegative = await mountWith({ availableBalance: '-0.01', currency: 'USD' })
+  assert.ok(usdNegative.className.includes('arku-pill--error'), usdNegative.className)
   // 仅 arrearsBalance、无 availableBalance、外币 → 红
   const usdOnlyArrears = await mountWith({ arrearsBalance: '3.00', currency: 'JPY' })
   assert.ok(usdOnlyArrears.className.includes('arku-pill--error'), usdOnlyArrears.className)
@@ -565,4 +572,52 @@ test('进度条行首列宽度：.arku-bar-row 首列不小于 48px，保证 5h 
   assert.equal(rule[1].trim(), '52px minmax(60px, 150px) 1fr')
   const firstColumn = Number(rule[1].trim().match(/^(\d+(?:\.\d+)?)px\b/)?.[1])
   assert.ok(Number.isFinite(firstColumn) && firstColumn >= 48, `首列宽度应不小于 48px，实际 ${rule[1]}`)
+})
+
+test('订阅套餐 ¥0.00 红字修复：额度已恢复 + 未欠费 → 不标红不标黄，lowBalanceWarn 不误触发', async () => {
+  const zeroBalance = { availableBalance: '0.00', cashBalance: '0.00', currency: 'CNY', arrearsBalance: '0.00' }
+  const withBalance = (balance, overrides = {}) => ({ ...FULL_PAYLOAD, fetchedAt: NOW_ISO, balance, ...overrides })
+  // Agent Plan 已订阅窗口存在（FULL_PAYLOAD 自带 5h 窗口）：¥0.00 不红不黄
+  const subscribed = mountClient({ fetchImpl: fetchServing(withBalance(zeroBalance)) })
+  await subscribed.mount('volcengine')
+  assert.ok(!subscribed.pill().className.includes('arku-pill--error'), subscribed.pill().className)
+  assert.ok(!subscribed.pill().className.includes('arku-pill--warn'), subscribed.pill().className)
+  assert.ok(subscribed.pill().text.includes('余额 ¥0.00'), subscribed.pill().text)
+  // Coding Plan 路由同理：额度 100% + 现金 ¥0.00 不构成红 / 黄
+  const coding = mountClient({ fetchImpl: fetchServing(withBalance(zeroBalance, {
+    route: { ...ROUTE, mode: 'coding-plan', tag: 'Coding Plan' },
+    items: [{ product: 'coding-plan', label: 'Coding Plan', windows: [{ label: '5h', used: null, total: null, percent: 0, resetAt: new Date(Date.now() + 3600000).toISOString(), pace: { remainingPercent: 100, depleted: false, exhaustsBeforeReset: false, resetInMs: 3600000 } }] }],
+  })) })
+  await coding.mount('volcengine')
+  assert.ok(!coding.pill().className.includes('arku-pill--error'), coding.pill().className)
+  assert.ok(!coding.pill().className.includes('arku-pill--warn'), coding.pill().className)
+})
+
+test('¥0 仍标红的场景：paygo 路由、无已订阅窗口；真实欠费与负余额在任何模式一律红', async () => {
+  const zeroBalance = { availableBalance: '0.00', cashBalance: '0.00', currency: 'CNY', arrearsBalance: '0.00' }
+  const paygoRoute = { ...ROUTE, mode: 'paygo', tag: 'PayGo' }
+  const withBalance = (balance, overrides = {}) => ({ ...FULL_PAYLOAD, fetchedAt: NOW_ISO, balance, ...overrides })
+  // 纯按量路由（paygo，无套餐窗口）：¥0.00 → 红
+  const paygo = mountClient({ fetchImpl: fetchServing(withBalance(zeroBalance, { route: paygoRoute, items: [] })) })
+  await paygo.mount('volcengine')
+  assert.ok(paygo.pill().className.includes('arku-pill--error'), paygo.pill().className)
+  // 套餐路由但当前无任何已订阅窗口（查询失败）：¥0.00 → 红
+  const noWindows = mountClient({ fetchImpl: fetchServing(withBalance(zeroBalance, {
+    items: [{ product: 'agent-plan', label: 'Agent Plan', error: { code: 'UPSTREAM', message: 'boom' } }],
+  })) })
+  await noWindows.mount('volcengine')
+  assert.ok(noWindows.pill().className.includes('arku-pill--error'), noWindows.pill().className)
+  // 真实欠费（arrearsBalance > 0）与负余额：订阅套餐 / paygo 任何模式一律红
+  for (const balance of [
+    { availableBalance: '64.20', arrearsBalance: '3.00', currency: 'CNY' },
+    { availableBalance: '-1.50', arrearsBalance: '0.00', currency: 'CNY' },
+    { availableBalance: '-0.01', currency: 'CNY' },
+  ]) {
+    const subscribed = mountClient({ fetchImpl: fetchServing(withBalance(balance)) })
+    await subscribed.mount('volcengine')
+    assert.ok(subscribed.pill().className.includes('arku-pill--error'), `${JSON.stringify(balance)} → ${subscribed.pill().className}`)
+    const paygoBalance = mountClient({ fetchImpl: fetchServing(withBalance(balance, { route: paygoRoute, items: [] })) })
+    await paygoBalance.mount('volcengine')
+    assert.ok(paygoBalance.pill().className.includes('arku-pill--error'), `${JSON.stringify(balance)} (paygo) → ${paygoBalance.pill().className}`)
+  }
 })

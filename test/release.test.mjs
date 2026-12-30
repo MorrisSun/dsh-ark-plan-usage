@@ -231,18 +231,18 @@ test('社区健康文件：CODE_OF_CONDUCT.md 与 PR 模板内容齐全、不含
   assert.ok(!pkg.files.some(file => file.startsWith('.github') || file.startsWith('CODE_OF_CONDUCT') || file.startsWith('CONTRIBUTING')), 'files 不应包含任何社区 / GitHub 文件')
 })
 
-test('DSH 兼容性清单：engines.dsh 放宽至覆盖 0.4.0-rc.1（保留 0.3.0-rc.4），市场索引 / README / CHANGELOG 同步', () => {
+test('DSH 兼容性清单：engines.dsh 覆盖 0.4.0-rc.x（保留 0.3.0-rc.4），市场索引 / README / CHANGELOG 同步', () => {
   // DSH 的兼容性检查（dsh-app-boot/src/plugin-compatibility.ts）使用 semver.satisfies(runtime, range, { includePrerelease: true })；
-  // 该模式下 `>=0.3.0-rc.4 <0.5.0-0` 接受 0.4.0-rc.1 / 0.4.0-alpha.1 / 0.4.x 稳定版，拒绝 <0.3.0-rc.4 与 0.5.0-*。
+  // 该模式下 `>=0.3.0-rc.4 <0.5.0-0` 接受 0.4.0-rc.1 / 0.4.0-rc.2 / 0.4.x 稳定版，拒绝 <0.3.0-rc.4 与 0.5.0-*。
   assert.equal(pkg.engines.dsh, '>=0.3.0-rc.4 <0.5.0-0')
-  assert.ok(!pkg.engines.dsh.includes('<0.4.0-0'), '旧上限 <0.4.0-0 会拒绝 0.4.0-rc.1')
+  assert.ok(!pkg.engines.dsh.includes('<0.4.0-0'), '旧上限 <0.4.0-0 会拒绝 0.4.0-rc.x')
   const market = JSON.parse(read('market/index.json'))
   const version = market.plugins[0].versions[0]
   assert.equal(version.version, pkg.version)
   assert.equal(version.engines.dsh, pkg.engines.dsh, 'market/index.json 的 engines.dsh 应与 package.json 一致')
   for (const file of ['README.md', 'README.en.md']) {
     const text = read(file)
-    assert.ok(text.includes('0.4.0-rc.1'), `${file} 应说明已适配 0.4.0-rc.1`)
+    assert.ok(text.includes('0.4.0-rc.2'), `${file} 应说明已适配 0.4.0-rc.2`)
     assert.ok(text.includes('<0.5.0-0'), `${file} 应写明新的 engines.dsh 上限`)
     assert.ok(!text.includes('<0.4.0-0'), `${file} 不应残留旧的引擎上限`)
     assert.ok(!/仅在 DSH 0\.3\.0-rc\.4 上实测|仅在 0\.3\.0-rc\.4 实测|Tested on DSH 0\.3\.0-rc\.4 only|tested on 0\.3\.0-rc\.4 only/.test(text), `${file} 不应再声称仅 0.3.0-rc.4 实测`)
@@ -322,9 +322,7 @@ test('v1.5.1 文档与版本同步：pkg / market 版本一致、CHANGELOG 1.5.1
 })
 
 test('v1.5.2 发布同步：CI 覆盖 Node 20/22/24、英文列宽修复、测试拆分零删减、README 顶部诊断字段与高保真预览图', () => {
-  assert.equal(pkg.version, '1.5.2')
   const market = JSON.parse(read('market/index.json'))
-  assert.equal(market.plugins[0].versions[0].version, '1.5.2')
   assert.equal(market.plugins[0].versions[0].engines.dsh, pkg.engines.dsh)
   assert.equal(pkg.engines.node, '>=20.0.0')
 
@@ -343,11 +341,11 @@ test('v1.5.2 发布同步：CI 覆盖 Node 20/22/24、英文列宽修复、测�
   // 客户端测试拆分文件与用例数；共享挂载/桩工具位于 helpers
   assert.ok(read('test/helpers/client-harness.mjs').includes('export {'))
   for (const [file, count] of [
-    ['test/client-render.test.mjs', 24],
-    ['test/client-interactions.test.mjs', 12],
-    ['test/client-reset-monitor.test.mjs', 12],
+    ['test/client-render.test.mjs', 26],
+    ['test/client-interactions.test.mjs', 13],
+    ['test/client-reset-monitor.test.mjs', 13],
   ]) {
-    assert.equal((read(file).match(/^test\(/gm) ?? []).length, count, `${file} 应保留 ${count} 项用例（含 v1.5.2 新增列宽回归）`)
+    assert.equal((read(file).match(/^test\(/gm) ?? []).length, count, `${file} 应保留 ${count} 项用例`)
   }
 
   // README 顶部特性列表与正文一致
@@ -369,4 +367,51 @@ test('v1.5.2 发布同步：CI 覆盖 Node 20/22/24、英文列宽修复、测�
   assert.ok(changelog.includes('## [1.5.1] - 2026-12-28'))
   assert.ok(changelog.includes('测试 132 → 135 项'))
   assert.ok(!changelog.includes('\uFEFF'), 'CHANGELOG 不应含 BOM')
+})
+
+test('v1.5.3 发布同步：DSH 0.4.0-rc.2 实测适配、订阅套餐 ¥0 红字修复、跨点补刷重试与监控器同步', () => {
+  assert.equal(pkg.version, '1.5.3')
+  const market = JSON.parse(read('market/index.json'))
+  assert.equal(market.plugins[0].versions[0].version, '1.5.3')
+  assert.equal(market.plugins[0].versions[0].engines.dsh, pkg.engines.dsh)
+  // 实测 rc.2 的宿主引擎校验为 semver.satisfies(..., { includePrerelease: true })，现区间已覆盖，保持不变
+  assert.equal(pkg.engines.dsh, '>=0.3.0-rc.4 <0.5.0-0')
+
+  const client = read('client.js')
+  // 余额红字语义：欠费 / 负余额一律红；¥0 仅 paygo 或无已订阅窗口时红；黄态要求余额 > 0
+  assert.ok(client.includes('zeroIsPaygoError'))
+  assert.ok(client.includes("route?.mode === 'paygo' || !hasSubscribedWindows"))
+  assert.ok(client.includes('availNum < 0'))
+  assert.ok(!client.includes("availNum <= 0)) tone = 'error'"), '旧的「可用 ≤0 一律红」语义应已移除')
+  assert.ok(client.includes('availNum > 0 && lowBalanceWarn > 0'))
+  // 跨点补刷：{ resetAt, attempts } 记录、3 次上限、crossed 消失即解除
+  assert.ok(client.includes('same.attempts < 3'))
+  assert.ok(client.includes('{ resetAt: crossed, attempts: same.attempts + 1 }'))
+  assert.ok(client.includes('if (!crossed) autoDoneResetRef.current = null'))
+  // 监控器订阅同步：subscribe / notifySubscribers / provider 过滤
+  assert.ok(client.includes('const subscribe = fn => {'))
+  assert.ok(client.includes('notifySubscribers(payload)'))
+  assert.ok(client.includes('return { observe, check, subscribe, dispose }'))
+  assert.ok(client.includes('synced.route?.provider !== providerId'))
+
+  // 回归用例计数：render 26 / interactions 13 / reset-monitor 13
+  for (const [file, count] of [
+    ['test/client-render.test.mjs', 26],
+    ['test/client-interactions.test.mjs', 13],
+    ['test/client-reset-monitor.test.mjs', 13],
+  ]) {
+    assert.equal((read(file).match(/^test\(/gm) ?? []).length, count, `${file} 应有 ${count} 项用例`)
+  }
+
+  const readmeZh = read('README.md')
+  const readmeEn = read('README.en.md')
+  assert.ok(readmeZh.includes('**0.4.0-rc.2**'))
+  assert.ok(readmeZh.includes('订阅套餐 Agent / Coding Plan 下现金 ¥0.00 是常态，不标红'))
+  assert.ok(readmeEn.includes('**0.4.0-rc.2**'))
+  assert.ok(readmeEn.includes('a `¥0.00` cash balance is normal on subscription plans'))
+
+  const changelog = read('CHANGELOG.md')
+  assert.ok(changelog.includes('## [1.5.3] - 2026-12-31'))
+  assert.ok(changelog.includes('测试 135 → 140 项'))
+  assert.ok(changelog.includes('0.4.0-rc.2'))
 })

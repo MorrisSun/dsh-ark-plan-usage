@@ -37,7 +37,7 @@ DeepSeek Harness **非官方**轻量插件：在火山方舟模型下，于输�
 
 ## 环境要求
 
-- DeepSeek Harness：`engines.dsh >=0.3.0-rc.4 <0.5.0-0`（涵盖 0.3.x / 0.4.x 及预发布；已对照本机探测到的 **0.4.0-rc.1** 安装包运行时 / 类型 / 源码完成适配，同时保留 0.3.0-rc.4 兼容）。
+- DeepSeek Harness：`engines.dsh >=0.3.0-rc.4 <0.5.0-0`（涵盖 0.3.x / 0.4.x 及预发布；已对照本机探测到的 **0.4.0-rc.2** 安装包运行时 / 类型 / 源码完成适配，同时保留 0.3.0-rc.4 兼容）。
 - 会话使用火山方舟模型路由：
   - 官方 `dsh-volcengine-plugin`（provider `volcengine`），按其 `accessMode` 贴 Agent Plan / Coding Plan / PayGo 标签；
   - 或 `llm-pi-ai` 自定义路由：`baseURL` 指向 `volces.com` / `bytepluses.com`，其中路径含 `/api/plan` → Agent Plan、`/api/coding` → Coding Plan、其余 → PayGo；
@@ -114,8 +114,8 @@ dsh plugin --profile <profile> add ./dsh-ark-plan-usage-<版本>.tgz
 ## 使用说明
 
 - **底栏 pill**：`[Agent Plan]` / `[Coding Plan]` / `[PayGo]` 为路由标签；随后是最紧窗口的余量与实时重置倒计时；最后是账户可用余额。
-  - 颜色语义：进度条使用率 **≥ 85%** 或**预计在重置前耗尽**（`exhaustsBeforeReset`）变**黄**；仅窗口已耗尽、鉴权失效、请求失败为**红**。余额维度：欠费（`arrearsBalance > 0`）或可用余额 `≤ 0` 为红；可用余额低于 `lowBalanceWarn`（默认 20，`0` 关闭）为黄（仅在非 error 态生效）。Agent Plan 日限额（`AFPDaily`）用尽时 pill 右上角出现小黄点（浮层标题显示「日限额已用尽」）。
-  - 多币种：`lowBalanceWarn` 黄态阈值仅对 `CNY` 账户（或未返回 `currency` 字段时）按数值生效；`USD` / `JPY` / `HKD` 等外币账户不会套用人民币默认 `20` 而误变黄。欠费（`arrearsBalance > 0`）或可用余额 `≤ 0` 在**所有币种**下仍为红。
+  - 颜色语义：进度条使用率 **≥ 85%** 或**预计在重置前耗尽**（`exhaustsBeforeReset`）变**黄**；仅窗口已耗尽、鉴权失效、请求失败为**红**。余额维度：真实欠费（`arrearsBalance > 0`）或负余额（`availableBalance < 0`）一律红；可用余额 `= 0` 且未欠费时仅纯按量路由（`paygo`）或当前无已订阅套餐窗口才红（订阅套餐 Agent / Coding Plan 下现金 ¥0.00 是常态，不标红）；可用余额大于 0 且低于 `lowBalanceWarn`（默认 20，`0` 关闭）为黄（仅在非 error 态生效）。Agent Plan 日限额（`AFPDaily`）用尽时 pill 右上角出现小黄点（浮层标题显示「日限额已用尽」）。
+  - 多币种：`lowBalanceWarn` 黄态阈值仅对 `CNY` 账户（或未返回 `currency` 字段时）按数值生效；`USD` / `JPY` / `HKD` 等外币账户不会套用人民币默认 `20` 而误变黄。欠费（`arrearsBalance > 0`）或负余额在**所有币种**下仍为红；订阅套餐 `¥0` / `$0`（未欠费）不再标红。
   - 状态提示：未配置 AK/SK、鉴权失效、请求失败、暂无数据等状态会直接显示在 pill 上（保留路由标签）。
 - **浮层**（点击 pill）：三窗口进度条（AFP 套餐显示「剩 X / 总量」，Coding Plan 仅显示百分比，并以百分比归一化参与配速）、配速预警、日限额余量与重置倒计时（Agent Plan 返回 `daily` 时在三窗口下方以单行展示）、余额明细、当前账号（`AKLT…后4位`）、「刷新」（15 秒防抖，刷新中显示「刷新中…」）与「设置」。
   - 配速预警在 `pace.ratePerHour > 0` 时附带估算速率：AFP 窗口如 `5h按当前配速（~18 AFP/h）2h15m 后耗尽，早于重置`，Coding Plan 百分比窗口如 `5h按当前配速（~24%/h）2h15m 后耗尽，早于重置`（英文 `5h runs out in 2h15m (~18 AFP/h), before reset` / `(~24%/h)`）；速率 `< 10` 保留 1 位小数、`≥ 10` 取整，无速率时退回不带括号的原文案。
@@ -127,7 +127,7 @@ dsh plugin --profile <profile> add ./dsh-ark-plan-usage-<版本>.tgz
 - **界面语言**：内置中文 / English 双语；按 `locale` 配置（`zh` / `en` / `auto`）→ `document.documentElement.lang` → `navigator.language` 的顺序解析，`zh` 开头用中文、其余英文；数字格式随语言切换（`zh-CN` / `en-US`）。
 - **保存前防呆**：`保存` 前若最终 AccessKey ID（输入框或粘贴拆出的 `accessKeyId`）以 `ark-` 开头（忽略大小写），或粘贴框里只有一个 `ark-…` 推理 Key，则直接阻止保存、不写入凭据库，并提示改用 IAM 子用户 AccessKey。
 - **复制诊断**（设置面板，`测试连接` 旁）：点击「复制诊断 / Copy diagnostics」把脱敏文本写入剪贴板并提示成功；剪贴板不可用或被拒绝时给出优雅失败提示（不抛异常）。诊断文本字段：`version`、`lang`、`route: provider/mode/tag`、`account: label/source`、`config: lowBalanceWarn/locale/showOtherPlans/notifyOnReset`、`host: configSource=configEditor|legacy|none, credService=prop|remote:credentials|remote.credentials|none, dshVersion=<version>|none`（只读宿主适配诊断，不含敏感数据）、`test.ark` / `test.billing` 的 `code (status)`、`error` 错误码列表（`none` 表示无）。
-- 数据更新：成功结果缓存 60 秒；插件显示时每 5 分钟轮询、30 秒更新倒计时；页面不可见（后台）时暂停轮询与倒计时，切回前台立即更新倒计时并调用 `load(false)`（由 Host 按配置的 `cacheSeconds` 决定命中缓存或重新拉取）。倒计时归零（`resetAt` 跨过当前时间）后自动补刷一次并短暂显示「已刷新」。Plan 与余额并行请求、并发去重（同一签名含 `accountKey`、`route.mode`、`region`、`openApiHost` 的进行中请求复用）。PayGo 路由仅查询余额、跳过套餐查询。网络 / 上游失败保留上次成功快照并提示「更新失败，显示 MM-DD HH:mm 的快照」；401/403 等确定性错误直接显示，不用旧数据掩盖；未配置凭据时不会显示假 ¥0。
+- 数据更新：成功结果缓存 60 秒；插件显示时每 5 分钟轮询、30 秒更新倒计时；页面不可见（后台）时暂停轮询与倒计时，切回前台立即更新倒计时并调用 `load(false)`（由 Host 按配置的 `cacheSeconds` 决定命中缓存或重新拉取）。倒计时归零（`resetAt` 跨过当前时间）后自动补刷；若上游周期延迟滚动，同一重置点按 30s 最多自动重试 3 次、`resetAt` 真正更新后解除；重置监控器后台校验拿到真实新周期时立即把最新数据推给底栏，红字 / 旧百分比不再残留。Plan 与余额并行请求、并发去重（同一签名含 `accountKey`、`route.mode`、`region`、`openApiHost` 的进行中请求复用）。PayGo 路由仅查询余额、跳过套餐查询。网络 / 上游失败保留上次成功快照并提示「更新失败，显示 MM-DD HH:mm 的快照」；401/403 等确定性错误直接显示，不用旧数据掩盖；未配置凭据时不会显示假 ¥0。
 
 ## 常见问题（Troubleshooting）
 
@@ -174,7 +174,7 @@ dsh plugin --profile <profile> add ./dsh-ark-plan-usage-<版本>.tgz
 | `showOtherPlans` | `false` | 为 `true` 时浮层内按需附查并折叠展示其它已订阅套餐余量（默认关闭，不发额外上游请求） |
 | `cacheSeconds` | `60` | 成功结果缓存秒数（10–3600） |
 | `requestTimeoutMs` | `15000` | 单次控制面请求超时毫秒（1000–60000） |
-| `lowBalanceWarn` | `20` | 可用余额低于该值时 pill 变黄（仅 `CNY` 或未返回 `currency` 时生效；`0` 关闭） |
+| `lowBalanceWarn` | `20` | 可用余额大于 0 且低于该值时 pill 变黄（仅 `CNY` 或未返回 `currency` 时生效；`0` 关闭；订阅套餐 `¥0` 未欠费不变黄 / 红） |
 | `locale` | `auto` | 界面语言：`auto`（跟随宿主）/ `zh` / `en` |
 | `notifyOnReset` | `all` | 额度刷新到点提醒策略：`all`（本周期实际有消耗 `< 100%` 的窗口）/ `low`（仅最低剩余 `≤ 20%`，含耗尽 0）/ `off`（关闭）；非法值回退 `all` |
 | `snapshotFile` | 空（默认 `~/.dsh/ark-plan-usage/pace-snapshots.json`） | 配速快照文件路径 |
@@ -193,7 +193,7 @@ dsh plugin --profile <profile> add ./dsh-ark-plan-usage-<版本>.tgz
 
 ## 已知限制 / Limitations
 
-- 已对照 DSH 0.3.0-rc.4 与本机 0.4.0-rc.1（`Runtime.getVersion` 实测宿主版本）的安装包源码 / 运行时探测完成适配；DSH 仍处于快速迭代期，升级后建议先运行 `node --test` 并回归本插件。
+- 已对照 DSH 0.3.0-rc.4 与本机 0.4.0-rc.2（安装包运行时 / 类型 / 源码实测）完成适配；DSH 仍处于快速迭代期，升级后建议先运行 `node --test` 并回归本插件。
 - 上游 API 或火山方舟插件的变更可能导致数据不可用；本插件为非官方项目，不提供任何担保（见 MIT 许可）。
 - 不包含以下待上游确认的能力：免费推理额度、Team 席位额度、`~/.arkcli` 登录态回退、路由级独立 AK/SK。
 
