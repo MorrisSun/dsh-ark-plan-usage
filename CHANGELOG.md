@@ -4,6 +4,13 @@
 
 （暂无）
 
+## [1.5.4] - 2027-01-02
+
+### Fixed
+- `testOutcome(error, scope)`（`errors.js`）覆盖 HTTP `400` 的鉴权业务错：火山引擎 OpenAPI 对 `InvalidAccessKey` / `SignatureDoesNotMatch` 等错误有时返回 `400`（`callOpenApi` 已归类为 `error.code === 'CREDENTIAL'`），此前会落入通用 `ERROR`。现在 `INVALID_CREDENTIAL` 分支为 `status === 401 || (error?.code === 'CREDENTIAL' && status !== 403)`：`400` 鉴权错返回 `{ code: 'INVALID_CREDENTIAL', status: 400, detail: '400：AK/SK 无效或已禁用' }`；`401` 原文案 `401：AK/SK 无效或已禁用` 完全不变，`403` 仍走 `MISSING_PERMISSION`，非鉴权的 `400` 仍为 `ERROR`。
+- 未知路由模式下 `products` 变更即时生效（`index.js`）：自定义 `ark-*` 等未显式识别模式的火山路由（`route.mode == null`）此前 `accountSig` 不含产品列表，运行期修改插件配置 `products` 后 60 秒内仍命中旧 `planCache` / 复用旧 `inFlightPlan`。现在该模式下把 `cfg.products.join(',')` 拼入签名，`planCache` 与 `inFlightPlan` 立即按新产品列表生效。
+- 测试 140 → 143 项：新增 `testOutcome` 的 `400` 鉴权业务错回归（含 `401` 原文案、`403` 缺权限、非鉴权 `400` 不变）与 `mode=null` 路由下修改 `products` 不命中旧缓存的集成回归，以及 v1.5.4 发布同步校验。
+
 ## [1.5.3] - 2026-12-31
 
 ### Fixed

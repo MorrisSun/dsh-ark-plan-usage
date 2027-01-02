@@ -825,3 +825,36 @@ test('notifyOnReset：默认 all、非法值回退 all；火山正常 / MISSING_
     globalThis.fetch = originalFetch
   }
 })
+
+test('未知路由模式（ark-* 自定义路由 mode=null）：运行期修改 products 后 accountSig 变化，立即按新产品列表查询而不命中旧 planCache', async () => {
+  const mock = createFetchMock()
+  const originalFetch = globalThis.fetch
+  globalThis.fetch = mock.fetch
+  try {
+    // 不给 pi-ai baseURL 条目：classifyProvider 按 ark-* 前缀识别为火山路由且 mode=null（未显式识别模式）
+    const harness = createHarness({ env: { ARK_ACCESS_KEY_ID: 'AKLTaaaaaaaa1234', ARK_ACCESS_KEY_SECRET: 'sk-1' } })
+    const { resource } = await applyOnce(harness)
+    const planActions = urls => urls.map(url => new URL(url).searchParams.get('Action')).filter(action => action !== 'QueryBalanceAcct').sort()
+    const first = await getPayload(harness, resource, { provider: 'ark-custom' })
+    assert.equal(first.payload.route.volcengine, true)
+    assert.equal(first.payload.route.mode, null)
+    assert.deepEqual(first.payload.items.map(item => item.product), ['agent-plan', 'coding-plan'])
+    assert.deepEqual(planActions(mock.calls), ['GetAFPUsage', 'GetCodingPlanUsage'])
+    const callsAfterFirst = mock.calls.length
+    // TTL 内再次请求：签名未变 → 命中缓存，不发起任何上游请求
+    await getPayload(harness, resource, { provider: 'ark-custom' })
+    assert.equal(mock.calls.length, callsAfterFirst, '未改配置时应命中 planCache')
+    // 运行期修改 products（不带 refresh）：签名随 products 变化 → 立即按新产品列表查询
+    harness.config.products = ['agent-plan']
+    const changed = await getPayload(harness, resource, { provider: 'ark-custom' })
+    assert.ok(mock.calls.length > callsAfterFirst, '修改 products 后不应命中旧 planCache')
+    assert.deepEqual(planActions(mock.calls.slice(callsAfterFirst)), ['GetAFPUsage'], '应只查询新的 products 列表')
+    assert.deepEqual(changed.payload.items.map(item => item.product), ['agent-plan'])
+    // 新签名稳定后再次请求：命中新缓存
+    const callsAfterChange = mock.calls.length
+    await getPayload(harness, resource, { provider: 'ark-custom' })
+    assert.equal(mock.calls.length, callsAfterChange, '签名稳定后应命中新的 planCache')
+  } finally {
+    globalThis.fetch = originalFetch
+  }
+})

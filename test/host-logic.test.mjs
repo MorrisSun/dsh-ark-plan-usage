@@ -160,3 +160,24 @@ test('testOutcome：结构化 code/status 与中文 detail 兼容（OK / MISSING
   assert.equal(timeout.status, null)
   assert.match(timeout.detail, /失败：超时/)
 })
+
+test('testOutcome：HTTP 400 的鉴权业务错（code CREDENTIAL）同样归为 INVALID_CREDENTIAL；401 原文案、403 缺权限、非鉴权 400 均不变', () => {
+  // 火山 OpenAPI 对 InvalidAccessKey / SignatureDoesNotMatch 有时返回 400：此前落入通用 ERROR，现与 401 同样视为 AK/SK 无效
+  const bad400 = testOutcome(new UsageError('CREDENTIAL', 'InvalidAccessKey: access key is invalid', 400), 'ark')
+  assert.deepEqual(bad400, { ok: false, status: 400, code: 'INVALID_CREDENTIAL', detail: '400：AK/SK 无效或已禁用' })
+  const sig400 = testOutcome(new UsageError('CREDENTIAL', 'SignatureDoesNotMatch', 400), 'billing')
+  assert.equal(sig400.code, 'INVALID_CREDENTIAL')
+  assert.equal(sig400.status, 400)
+  assert.equal(sig400.detail, '400：AK/SK 无效或已禁用')
+  // 401 原文案完全不变
+  assert.deepEqual(testOutcome(new UsageError('CREDENTIAL', 'InvalidAccessKey', 401), 'ark'), { ok: false, status: 401, code: 'INVALID_CREDENTIAL', detail: '401：AK/SK 无效或已禁用' })
+  // CREDENTIAL 且无 status → detail 以 401 兜底，status 原样为 null
+  assert.deepEqual(testOutcome(new UsageError('CREDENTIAL', 'InvalidAccessKey', null), 'ark'), { ok: false, status: null, code: 'INVALID_CREDENTIAL', detail: '401：AK/SK 无效或已禁用' })
+  // 403 即便 code 为 CREDENTIAL 仍走缺权限
+  assert.equal(testOutcome(new UsageError('CREDENTIAL', 'AccessDenied', 403), 'ark').code, 'MISSING_PERMISSION')
+  // 非鉴权的 400 → 仍为通用 ERROR
+  const generic400 = testOutcome(new UsageError('UPSTREAM', 'bad request', 400), 'ark')
+  assert.equal(generic400.code, 'ERROR')
+  assert.equal(generic400.status, 400)
+  assert.equal(generic400.detail, '失败：bad request')
+})

@@ -448,7 +448,9 @@ export async function apply(ctx, config) {
     }
     const accountKey = accountKeyOf(cred.accessKeyId)
     const account = { label: maskAccount(cred.accessKeyId), source: cred.source }
-    const accountSig = [accountKey, cfg.region, cfg.openApiHost, route.mode ?? 'any'].join('|')
+    // 未知路由模式（自定义 ark-* 等未显式识别 mode）下把 products 拼入签名：运行期修改 products 后
+    // planCache / inFlightPlan 立即按新产品列表生效，不再沿用 TTL 内的旧产品列表缓存。
+    const accountSig = [accountKey, cfg.region, cfg.openApiHost, route.mode ?? 'any', route.mode == null ? cfg.products.join(',') : ''].join('|')
     const balanceSig = [accountKey, cfg.region, cfg.openApiHost].join('|') // 余额与当前模型路由无关
 
     // --- Plan 与 Balance 并行加载（各自带缓存、单飞并发去重与独立容错） ---

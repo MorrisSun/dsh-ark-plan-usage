@@ -370,9 +370,7 @@ test('v1.5.2 发布同步：CI 覆盖 Node 20/22/24、英文列宽修复、测�
 })
 
 test('v1.5.3 发布同步：DSH 0.4.0-rc.2 实测适配、订阅套餐 ¥0 红字修复、跨点补刷重试与监控器同步', () => {
-  assert.equal(pkg.version, '1.5.3')
   const market = JSON.parse(read('market/index.json'))
-  assert.equal(market.plugins[0].versions[0].version, '1.5.3')
   assert.equal(market.plugins[0].versions[0].engines.dsh, pkg.engines.dsh)
   // 实测 rc.2 的宿主引擎校验为 semver.satisfies(..., { includePrerelease: true })，现区间已覆盖，保持不变
   assert.equal(pkg.engines.dsh, '>=0.3.0-rc.4 <0.5.0-0')
@@ -414,4 +412,27 @@ test('v1.5.3 发布同步：DSH 0.4.0-rc.2 实测适配、订阅套餐 ¥0 红�
   assert.ok(changelog.includes('## [1.5.3] - 2026-12-31'))
   assert.ok(changelog.includes('测试 135 → 140 项'))
   assert.ok(changelog.includes('0.4.0-rc.2'))
+})
+
+test('v1.5.4 发布同步：testOutcome 覆盖 HTTP 400 鉴权业务错；未知路由模式 products 纳入 accountSig', () => {
+  assert.equal(pkg.version, '1.5.4')
+  const market = JSON.parse(read('market/index.json'))
+  assert.equal(market.plugins[0].versions[0].version, '1.5.4')
+  assert.equal(market.plugins[0].versions[0].engines.dsh, pkg.engines.dsh)
+  // errors.js：INVALID_CREDENTIAL 覆盖 code === 'CREDENTIAL' 的非 403 状态（含 400）；403 仍先走缺权限
+  const errors = read('errors.js')
+  assert.ok(errors.includes("if (status === 401 || (error?.code === 'CREDENTIAL' && status !== 403))"))
+  assert.ok(errors.includes('detail: `${status ?? 401}：AK/SK 无效或已禁用`'))
+  assert.ok(errors.includes('if (status === 403) {'), '403 应先于鉴权失效分支')
+  // index.js：mode == null 时 products 拼入 accountSig
+  const host = read('index.js')
+  assert.ok(host.includes("route.mode == null ? cfg.products.join(',') : ''"))
+  // 回归用例计数：host-logic 10 / host-plugin 26
+  for (const [file, count] of [['test/host-logic.test.mjs', 10], ['test/host-plugin.test.mjs', 26]]) {
+    assert.equal((read(file).match(/^test\(/gm) ?? []).length, count, `${file} 应有 ${count} 项用例`)
+  }
+  const changelog = read('CHANGELOG.md')
+  assert.ok(changelog.includes('## [1.5.4] - 2027-01-02'))
+  assert.ok(changelog.includes('测试 140 → 143 项'))
+  assert.ok(!changelog.includes('\uFEFF'), 'CHANGELOG 不应含 BOM')
 })

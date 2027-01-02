@@ -67,6 +67,10 @@ export function testOutcome(error, scope) {
   if (status === 403) {
     return { ok: false, status: 403, code: 'MISSING_PERMISSION', detail: `403：缺 ${scope === 'billing' ? 'BillingReadOnlyAccess' : 'ArkReadOnlyAccess'} 权限` }
   }
-  if (status === 401) return { ok: false, status: 401, code: 'INVALID_CREDENTIAL', detail: '401：AK/SK 无效或已禁用' }
+  // 火山 OpenAPI 对 InvalidAccessKey / SignatureDoesNotMatch 等鉴权业务错有时返回 HTTP 400（callOpenApi 已归类为 code === 'CREDENTIAL'）：
+  // 与 401 同样视为 AK/SK 无效；403 已在上方先走缺权限分支，这里显式排除以防回归。
+  if (status === 401 || (error?.code === 'CREDENTIAL' && status !== 403)) {
+    return { ok: false, status, code: 'INVALID_CREDENTIAL', detail: `${status ?? 401}：AK/SK 无效或已禁用` }
+  }
   return { ok: false, status, code: 'ERROR', detail: `失败：${error?.message ?? error}` }
 }
